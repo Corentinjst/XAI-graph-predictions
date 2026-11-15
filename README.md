@@ -1,0 +1,111 @@
+# XAI graph predictions — premier prototype
+
+Prototype M2 IASD : **IBM AMLworld → Neo4j → Multi-GIN → PGExplainer**.
+Le premier objectif est de comprendre et vérifier la chaîne sur un petit extrait.
+Les résultats actuels ne constituent pas une reproduction des performances du papier IBM.
+
+- [Cadrage scientifique et architecture](docs/cadrage.md)
+- [Comprendre le code étape par étape](docs/premier_prototype.md)
+- [Notebook de lecture guidée](notebooks/01_walkthrough.ipynb)
+- [Résultats et limites de la première exécution](docs/resultats_prototype.md)
+- [Sources IBM réutilisées et adaptations](vendor/multi_gnn/UPSTREAM.md)
+
+## Installer et démarrer
+
+Prérequis : Python 3.12 via `uv`, Docker avec Compose, environ 2 Go pour
+l'environnement Python, 476 Mo pour le CSV et un service Neo4j local.
+Les dépendances et `uv.lock` figent la configuration **CPU** vérifiée ici.
+
+```bash
+uv sync --locked --python 3.12
+```
+
+Créer `.env` à partir de `.env.example` et y choisir un mot de passe local.
+Le fichier `.env`, les données et les résultats volumineux sont exclus de Git.
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Neo4j Browser : <http://localhost:7475> ; connexion Bolt : `bolt://localhost:7688`.
+Le nom d'utilisateur est `neo4j` ; le mot de passe est celui de `.env`.
+
+## Exécuter les trois étapes
+
+Les scripts `prepare.py`, `train.py` et `explain.py` acceptent `--config configs/prototype.yaml`. Le téléchargement vérifie
+la présence d'un CSV IBM et enregistre son SHA-256 ; une copie déjà vérifiée est réutilisée.
+
+```bash
+uv run --locked python scripts/download_ibm.py
+uv run --locked python scripts/prepare.py
+uv run --locked python scripts/train.py
+uv run --locked python scripts/explain.py
+```
+
+1. **`prepare.py`** lit la source complète pour sélectionner une fenêtre chronologique,
+   importe ses transactions dans Neo4j, vérifie le réimport et l'aller-retour, puis crée
+   les graphes PyG. Les relations parallèles sont conservées.
+2. **`train.py`** entraîne le modèle IBM et une régression logistique de référence.
+   Le meilleur epoch est choisi sur la validation ; le test est évalué ensuite.
+3. **`explain.py`** fige le détecteur, entraîne PGExplainer sur des contextes de train
+   et examine des cas de validation/test. Les explications et leur provenance sont
+   enregistrées en JSON, en images et dans Neo4j.
+
+Les sorties sont dans `data/processed/` et `outputs/prototype/`. Le notebook utilise
+ces artefacts sans relancer les entraînements : l'ouvrir dans VS Code avec le noyau
+Python de `.venv`, puis exécuter les cellules dans l'ordre.
+
+Une seconde graine de PGExplainer permet de mesurer la stabilité sur **le même**
+modèle et les mêmes transactions :
+
+```bash
+uv run --locked python scripts/explain.py --seed 43
+uv run --locked python scripts/compare_explanations.py
+```
+
+## Vérifications
+
+```bash
+uv run --locked pytest -q
+uv run --locked ruff check src scripts tests
+```
+
+Les tests d'intégration nécessitent Neo4j et ne nettoient que leurs propres données
+temporaires. Pour les contrôles indépendants de la base : `uv run --locked pytest -m "not integration"`.
+
+## Lire les explications dans Neo4j
+
+```cypher
+MATCH (e:Explanation)
+RETURN e.id, e.target_tx_id, e.selected_tx_ids, e.metrics_json
+LIMIT 10;
+```
+
+Pour visualiser une explication précise, remplacer l'identifiant ci-dessous par celui
+d'un résultat :
+
+```cypher
+MATCH (e:Explanation {id: 'IDENTIFIANT_EXPLICATION'})
+MATCH (u:Account)-[t:TRANSACTION]->(v:Account)
+WHERE t.dataset_id = e.dataset_id
+  AND (t.tx_id = e.target_tx_id OR t.tx_id IN e.selected_tx_ids)
+RETURN u, t, v;
+```
+
+## Périmètre et suite
+
+La fenêtre initiale contient 100 560 transactions. Les contextes à deux sauts dépassant
+1 000 arêtes sont exclus et comptabilisés ; le test admissible ne contient que deux
+transactions positives. Les scores ne sont pas calibrés, notamment parce que les
+négatifs sont sous-échantillonnés en entraînement.
+
+Le masque de PGExplainer agit sur les **messages**, dans les deux directions, à
+attributs et ports fixes. La transaction cible reste présente. Une explication de
+contexte vide peut être pertinente si la prédiction dépend des seuls attributs propres.
+
+MAGE et GNNShap restent des extensions prévues, après examen de ce prototype.
+Le passage à Kaggle/GPU nécessitera une installation de PyTorch compatible CUDA ;
+le verrouillage CPU actuel privilégie la reproductibilité locale.
+
+Recherche et développement assistés par IA ; provenance du code tiers conservée.
