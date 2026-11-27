@@ -1,0 +1,42 @@
+# Itération 4 : expliquer les prédictions de M1 et M2 (modèles de l'itération 3, données de
+# l'itération 2, protocole strict). Le protocole est fixé ici avant tout résultat.
+seed: 42
+data:
+  processed: data/processed/iter2
+  patterns: data/processed/iter2/patterns.parquet
+  temporal: strict
+model:
+  layers: 2
+training:
+  device: cpu
+  threads: 2
+  max_context_edges: 1000
+# Modèles choisis à l'itération 3 sur la seule validation.
+models:
+  M2: {kind: m2, run: outputs/iter3/m2/seed43}
+  M1: {kind: m1, run: outputs/iter3/m1/seed42}
+descriptors: outputs/iter3/descriptors.parquet
+cohort:
+  # Tous les blanchiments du test de l'ensemble commun (contexte M2 admissible), et des
+  # fausses alertes de chaque modèle au seuil choisi sur la validation (F1 maximal).
+  false_alerts: 50
+explanation:
+  # Budget : transactions du contexte (la cible n'en fait pas partie).
+  budget: 5
+  # Témoin E0 : tirages aléatoires de même taille que chaque explication.
+  random_repeats: 10
+  # E5 : lignes de train tirées une fois pour remplacer un groupe d'attributs.
+  attribute_draws: 10
+  path_cap: 1000
+  # Stabilité : retrait de 5 % (au moins 1) des transactions licites hors explication.
+  perturbation: {fraction: 0.05, repeats: 3}
+  bootstrap: 1000
+  # E3 : PGExplainer sur M2, deux graines pour la stabilité entre graines.
+  pg:
+    seeds: [42, 43]
+    training_cases: 64
+    epochs: 15
+    learning_rate: 0.003
+    edge_size: 0.005
+    edge_entropy: 0.1
+output: outputs/iter4

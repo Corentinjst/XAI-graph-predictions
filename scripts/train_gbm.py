@@ -9,6 +9,7 @@ les positifs de train et des négatifs tirés. Deux variantes :
 
 import argparse
 import json
+import pickle
 import time
 
 import numpy as np
@@ -57,6 +58,8 @@ def main():
             fit_seconds = time.perf_counter() - started
             run = out / variant / f"seed{seed}"
             run.mkdir(parents=True, exist_ok=True)
+            # Modèle conservé pour l'expliquer ensuite (`explain_strategies.py`).
+            (run / "model.pkl").write_bytes(pickle.dumps(model))
             for split, indices in targets.items():
                 graph = graphs[split]
                 score = model.predict_proba(features(graph, indices)[0])[:, 1]

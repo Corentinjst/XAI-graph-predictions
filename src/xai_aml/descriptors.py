@@ -154,3 +154,74 @@ def reference_descriptors(frame, tx_ids):
                      int(np.searchsorted(pairs[(u, v)], limit)),
                      since_last(u, limit), since_last(v, limit)))
     return pd.DataFrame(rows, columns=["tx_id", *DEGREES, *RECENCY])
+
+
+class _Paths:
+    """Chemins de transactions distinctes, d'horodatage croissant, comptés à rebours."""
+
+    def __init__(self, source, target, timestamp):
+        self.source, self.timestamp = source, timestamp
+        self.into, self.pair = {}, {}
+        for i in np.argsort(timestamp, kind="stable").tolist():
+            self.into.setdefault(target[i], []).append(i)
+            self.pair.setdefault((source[i], target[i]), []).append(i)
+        self.times = {key: timestamp[edges] for key, edges in self.into.items()}
+        self.pair_times = {key: timestamp[edges] for key, edges in self.pair.items()}
+
+    def _last_step(self, start, account, latest, used):
+        """Premières transactions possibles : vers `account`, au plus tard à `latest`."""
+        key, edges, times = ((account, self.into, self.times) if start is None
+                             else ((start, account), self.pair, self.pair_times))
+        if key not in edges:
+            return 0
+        n = int(np.searchsorted(times[key], latest, side="right"))
+        return n - sum(1 for i in used if i in edges[key][:n])
+
+    def count(self, start, end, length, cap):
+        """Chemins de `length` transactions de `start` (tout compte si None) à `end`."""
+        total = 0
+
+        def walk(account, depth, latest, used):
+            nonlocal total
+            if depth == 1:
+                total += self._last_step(start, account, latest, used)
+                return total >= cap
+            edges = self.into.get(account, [])
+            n = int(np.searchsorted(self.times.get(account, []), latest, side="right"))
+            for i in edges[:n]:
+                if i not in used and walk(self.source[i], depth - 1, self.timestamp[i],
+                                          used | {i}):
+                    return True
+            return False
+
+        walk(end, length, np.inf, frozenset())
+        return min(total, cap)
+
+
+def frame_descriptors(source, target, timestamp, position, cap=1000):
+    """Les 13 descripteurs de la transaction `position`, recalculés sur ces transactions.
+
+    Même définition que `EXPRESSIONS` : transactions strictement antérieures, chemins de
+    transactions distinctes et d'horodatage croissant, comptages plafonnés à `cap`,
+    récence en minutes entières. Les tableaux décrivent un ensemble de transactions (par
+    exemple un contexte dont on a retiré une explication) ; la cible en fait partie.
+    """
+    source, target, timestamp = map(np.asarray, (source, target, timestamp))
+    u, v, limit = source[position], target[position], timestamp[position]
+    before = timestamp < limit
+    s, d, ts = source[before], target[before], timestamp[before]
+    out = {
+        "src_out": int((s == u).sum()), "src_in": int((d == u).sum()),
+        "dst_in": int((d == v).sum()), "dst_out": int((s == v).sum()),
+        "src_counterparties": len(set(d[s == u].tolist())),
+        "dst_counterparties": len(set(s[d == v].tolist())),
+        "parallel": int(((s == u) & (d == v)).sum()),
+    }
+    paths = _Paths(s.tolist(), d.tolist(), ts)
+    for n in (1, 2, 3):
+        out[f"cycles_len{n + 1}"] = paths.count(v, u, n, cap)
+    out["upstream_paths_2"] = paths.count(None, u, 2, cap)
+    for name, account in (("src_since_last", u), ("dst_since_last", v)):
+        stamps = ts[(s == account) | (d == account)]
+        out[name] = int(limit - stamps.max()) // 60 if len(stamps) else -1
+    return {name: out[name] for name in DESCRIPTORS}

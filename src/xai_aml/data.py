@@ -338,3 +338,18 @@ def collate_contexts(contexts):
     offsets = np.cumsum([0] + [c.num_edges for c in contexts[:-1]])
     targets = torch.tensor([int(c.target_pos) + int(o) for c, o in zip(contexts, offsets)])
     return Batch.from_data_list(contexts), targets
+
+
+def drop_edges(context, positions):
+    """Contexte sans les transactions `positions` (la cible reste) ; nœuds inchangés."""
+    keep = torch.ones(context.num_edges, dtype=torch.bool)
+    keep[torch.as_tensor(list(positions), dtype=torch.long)] = False
+    target = int(context.target_pos)
+    if not keep[target]:
+        raise ValueError("La transaction cible ne peut pas être retirée.")
+    return Data(
+        x=context.x, edge_index=context.edge_index[:, keep], edge_attr=context.edge_attr[keep],
+        y=context.y[keep], target_pos=torch.tensor([int(keep[:target].sum())]),
+        original_edge_indices=context.original_edge_indices[keep],
+        original_node_indices=context.original_node_indices,
+    )
