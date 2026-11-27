@@ -571,3 +571,203 @@ Le seuil de validation (au moins 3 règles) donne 180 alertes en test.
   terrain.
 - Les règles M0 sont leur propre explication. Elles serviront de référence lisible pour la
   compréhensibilité à l'itération 4.
+
+## Expliquer les prédictions — 28 novembre 2026
+
+**Question.** Quelle information du graphe explique fidèlement une prédiction : voisinage,
+chemins, sous-graphe appris ou attributs (§4 à §6) ? Et laquelle retrouve le vrai motif
+(H2, H4) ?
+
+**Changement.** Les modèles et les données sont figés : M2 graine 43 et M1 graine 42 de
+l'itération 3, données `iter2`. Seuls les explicateurs et leurs mesures sont nouveaux. Le
+protocole est fixé dans `configs/iter4.yaml`, commité avant tout résultat.
+
+- **Cohorte.** L'échantillon du cadrage (« 25 vrais positifs par motif ») n'existe pas : au
+  seuil de validation, M2 ne détecte que 25 des 143 blanchiments du test. On explique donc :
+  - les **143 blanchiments** du test de l'ensemble commun, les mêmes pour M1 et M2 ;
+  - **50 fausses alertes par modèle**, tirées parmi ses alertes.
+
+  On explique le score, que la transaction soit détectée ou non. 20 blanchiments n'ont
+  aucun contexte et 26 en ont au plus 5 transactions ; les comparaisons de fidélité
+  portent sur les 97 qui ont plus de k = 5 candidats.
+- **Retirer une transaction** a le même sens pour les deux modèles : elle disparaît du
+  graphe visible, tandis que les attributs et les ports de la cible restent fixes.
+  - **M2** : son message est masqué, dans les deux sens et à toutes les couches. Un test
+    vérifie que cela équivaut à supprimer l'arête.
+  - **M1** : les 13 descripteurs sont recalculés en Python sur les transactions restantes.
+    Sur le contexte complet, ce recalcul redonne exactement les valeurs Cypher, pour chaque
+    cible et sur 5 533 contextes de contrôle.
+- **Stratégies** (budget k = 5 transactions) :
+  - **E0** : tirage aléatoire dans le contexte. Il sert aussi de témoin de même taille
+    pour chaque stratégie (10 tirages).
+  - **E1** : les 5 transactions antérieures les plus récentes des deux comptes (Cypher).
+  - **E2** : chemins temporels (Cypher) : cycles v⇝u, puis chaînes amont w→y→u, puis y→u.
+    Un chemin n'est ajouté que s'il tient en entier dans le budget restant.
+  - **E3** : PGExplainer sur M2, entraîné sur 64 contextes de train. La graine 42 est
+    déclarée principale ; la graine 43 sert à mesurer la stabilité.
+  - **E5** : le groupe d'attributs de la cible (heure, montant, ports, devise, format) dont
+    le remplacement fait le plus baisser le score. Remplacer, c'est prendre les valeurs de
+    10 transactions de train et faire la moyenne des scores.
+- **Mesures** :
+  - **Fidélité** : Fid+ = f(G) − f(G \ E) et Fid− = f(G) − f(E ∪ cible), en probabilité et
+    en log-odds. Les scores sont très concentrés : les seuils valent 0,988 pour M2 et
+    0,996 pour M1.
+  - **Décision** : alerte perdue sans E, alerte gardée avec E seule.
+  - **Taille, connexité** et forme nommée (cycle, éventail, chaîne amont).
+  - **Coût**.
+  - **Stabilité** : retrait de 5 % des transactions licites hors explication, et Jaccard
+    entre les graines.
+  - **Justesse** : calculée par une requête Cypher sur `INCLUDES` et `IN_PATTERN`, et
+    vérifiée en Python sur 696 explications.
+
+```bash
+uv run --locked python scripts/train_gbm.py --config configs/iter3.yaml   # enregistre M1
+uv run --locked python scripts/explain_strategies.py --config configs/iter4.yaml
+uv run --locked python scripts/explanation_report.py --config configs/iter4.yaml
+```
+
+**Mesures** (`outputs/iter4/explanations.md`). Les 97 blanchiments dont le contexte a plus
+de 5 candidats, en log-odds :
+
+| Modèle | Stratégie | Fid+ | Fid+ du témoin E0 | Fid− | Taille | Connexe | Forme nommée | Jaccard sous perturbation |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| M2 | Tout le contexte | −2,90 | — | 0 | 38,1 | — | — | — |
+| M2 | E1 voisinage | −1,52 | −0,65 | −1,29 | 4,6 | 100 % | 80 % | 1 |
+| M2 | E2 chemins | −0,32 | −0,30 | −2,62 | 2,7 | 100 % | 67 % | 1 |
+| M2 | E3 PGExplainer (graine 42) | −0,43 | −0,67 | −2,39 | 5,0 | 45 % | 53 % | 0,90 |
+| M2 | E3 PGExplainer (graine 43) | −0,61 | −0,67 | −2,24 | 5,0 | 42 % | 45 % | — |
+| M2 | E5 attributs (1 groupe) | **7,50** | 2,14 | 2,83 | 1 | — | — | 1 |
+| M1 | Tout le contexte | 0,74 | — | 0 | 38,1 | — | — | — |
+| M1 | E1 voisinage | **0,58** | −0,04 | −0,23 | 4,6 | 100 % | 80 % | 1 |
+| M1 | E2 chemins | 0,07 | −0,01 | 0,04 | 2,7 | 100 % | 67 % | 1 |
+| M1 | E5 attributs (1 groupe) | **6,11** | 1,51 | 1,25 | 1 | — | — | 1 |
+
+Sous la perturbation hors explication, E1 et E2 sont stables par construction : un test le
+vérifie, ce n'est pas un résultat.
+
+**Décision au seuil**, sur les blanchiments détectés dont le contexte a plus de 5
+candidats (21 pour M2, 30 pour M1) :
+
+| Modèle | Stratégie | Alerte perdue sans E | Alerte gardée avec E seule |
+|---|---|---:|---:|
+| M2 | E0 | 5 % | 86 % |
+| M2 | E1 | 10 % | 81 % |
+| M2 | E3 (graine 42) | 19 % | 95 % |
+| M2 | E5 | 100 % | 0 % |
+| M1 | E0 | 13 % | 47 % |
+| M1 | E1 | **60 %** | **97 %** |
+| M1 | E2 | 30 % | 60 % |
+| M1 | E5 | 100 % | 0 % |
+
+**Jalon J4** : différence appariée entre Fid+ et le témoin, avec IC à 95 % par bootstrap.
+
+| Modèle | Stratégie | Probabilité | Log-odds |
+|---|---|---|---|
+| M1 | E1 | **+0,021 [0,006 ; 0,038]** | +0,62 [0,39 ; 0,84] |
+| M1 | E2 | +0,002 [−0,005 ; 0,009] | +0,08 [−0,06 ; 0,23] |
+| M2 | E1 | −0,054 [−0,091 ; −0,024] | −0,87 [−1,09 ; −0,66] |
+| M2 | E2 | −0,009 [−0,036 ; 0,013] | −0,02 [−0,20 ; 0,15] |
+| M2 | E3 (graine 42) | +0,021 [−0,002 ; 0,040] | +0,25 [0,07 ; 0,40] |
+| M2 | E3 (graine 43) | +0,010 [−0,012 ; 0,030] | +0,06 [−0,12 ; 0,23] |
+
+**Justesse.** Elle porte sur les 60 blanchiments de motif qui ont au moins un partenaire
+de motif dans leur contexte. 89 % de la partie antérieure des motifs est visible dans le
+contexte à deux sauts. E1 et E2 ne dépendent pas du modèle.
+
+| Stratégie | Précision | Rappel | IoU | Rappel, locaux (19) | Rappel, longs (41) | Rappel, CYCLE (5) |
+|---|---:|---:|---:|---:|---:|---:|
+| E0 aléatoire | 0,20 | 0,28 | 0,14 | 0,23 | 0,30 | 0,40 |
+| **E1 voisinage** | **0,47** | **0,52** | **0,34** | 0,57 | 0,50 | 0,43 |
+| E2 chemins | 0,12 | 0,14 | 0,07 | 0,05 | 0,19 | 0,63 |
+| E3 (graine 42) | 0,31 | 0,44 | 0,22 | 0,45 | 0,44 | 0,63 |
+| E3 (graine 43) | 0,17 | 0,25 | 0,12 | 0,24 | 0,26 | 0,33 |
+
+**Attributs (E5).** On mesure la baisse moyenne du log-odds sur les 143 blanchiments.
+
+| Modèle | Format | Ports | Montant | Heure | Devise | Tous les attributs | Tout le contexte |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| M2 | 7,72 | 2,27 | 0,53 | 0,31 | −0,10 | 11,16 | −2,23 |
+| M1 | 5,80 | −0,12 | 1,44 | 0,27 | −0,02 | 7,25 | 0,53 |
+
+Le format est le groupe choisi pour 83 % des blanchiments avec M2 et 97 % avec M1. Dans
+la fenêtre, 91 % des blanchiments sont des virements ACH, contre 14 % des transactions
+licites.
+
+**Le contexte, à charge ou à décharge.**
+
+- **Pour M2, il joue à décharge.** Pour les 118 blanchiments qu'il manque, retirer tout le
+  contexte fait monter le score dans 100 % des cas (−2,52 log-odds en moyenne). Pour les 25
+  qu'il détecte, l'effet est plus faible (−0,90).
+- **Pour M1, il joue à charge.** Pour les 32 blanchiments qu'il détecte, le contexte fait
+  monter le score dans 100 % des cas (+1,79).
+
+**Coût.**
+
+- **Cypher**, par cible et par lots : 0,18 ms pour E1, 0,13 ms pour E2, sans aucun appel
+  au modèle. Le `PROFILE` du plus grand contexte (613 arêtes) donne 81 et 110 accès à la
+  base.
+- **PGExplainer** : 1,3 s d'entraînement par graine, puis 0,4 ms et un appel au modèle par
+  explication.
+- **E5** : 2 à 3,5 ms et 50 appels au modèle.
+- **Neo4j** : enregistrement des 1 704 explications en 0,4 s ; requête de justesse en
+  0,04 s.
+- Les explications et leurs mesures, pour les deux modèles, prennent 17 s au total.
+
+**Conclusion.**
+
+- **Jalon J4 atteint, mais par M1 seulement.** Pour M1, le voisinage immédiat E1 dépasse
+  son témoin de même taille en Fid+, et l'IC exclut 0. Pour M2, seul PGExplainer fait
+  mieux que le hasard, uniquement en log-odds et uniquement avec la graine 42.
+- **Q1, information la plus utile.**
+  - **Attributs.** La plus fidèle, pour les deux modèles, n'est pas dans le graphe : c'est
+    le format de paiement. Le remplacer fait tomber toutes les alertes justes analysées
+    (21 pour M2, 30 pour M1).
+  - **Structure.** Parmi les explications structurelles, le voisinage immédiat est le
+    meilleur, pour les deux modèles :
+    - il est fidèle à M1 : sans lui, M1 perd 60 % de ses alertes justes ; avec lui seul,
+      il en garde 97 % ;
+    - il est le plus juste : sa précision (0,47) et son IoU (0,34) valent plus du double du
+      hasard ;
+    - il est compact : 4,6 transactions, toujours connexes.
+- **H2 est en partie réfutée.**
+  - Le voisinage immédiat retrouve aussi bien les motifs longs (rappel de 0,50) que les
+    motifs locaux (0,57).
+  - Au moment d'une transaction, la partie déjà visible d'un motif long touche surtout ses
+    deux comptes.
+  - Les chemins ne font mieux que pour les cycles (rappel de 0,63 sur 5 cas). Ailleurs, ils
+    sont moins justes que le hasard (précision 0,12 contre 0,20) : une chaîne amont suit
+    rarement le motif.
+- **H4 est confirmée : fidèle n'est pas juste.** L'explication la plus fidèle, le format
+  ACH, est un raccourci de la simulation et ne dit rien du motif.
+- **Expliquer M2 par retrait ne marche pas bien.**
+  - Son contexte joue à décharge : retirer n'importe quelles transactions, même au hasard,
+    augmente le score.
+  - Ce qui rend une transaction suspecte pour M2, c'est en partie une absence : pas
+    d'historique, une relation nouvelle. Un sous-ensemble de transactions présentes ne peut
+    pas exprimer une absence.
+  - PGExplainer est stable sous perturbation (Jaccard de 0,90), mais pas d'une graine à
+    l'autre (0,53).
+- **Compromis.** E1 est à la fois le moins cher (0,2 ms en Cypher, aucun appel au modèle),
+  le plus lisible (connexe, forme nommée dans 80 % des cas) et le plus juste. Il n'est
+  fidèle qu'au modèle dont les features sont locales, M1. E3 coûte un entraînement et des
+  appels au modèle, sans être plus fidèle.
+- **Limites.**
+  - Les effectifs sont petits : 21 et 30 alertes justes analysables, 1 à 18 cas par type de
+    motif.
+  - La fidélité robuste n'a pas été calculée. Le jalon ne la déclenchait pas, mais le
+    comportement de M2 la justifie.
+
+**Décisions pour l'itération 5.**
+
+- La méthode guidée doit pouvoir combiner des unités de nature différente :
+  - des groupes d'attributs (le format) ;
+  - des unités de voisinage tirées de E1 et regroupées par compte et par sens (éventail
+    entrant vers v, éventail sortant de u, virements reçus par u) ;
+  - les cycles de E2 ;
+  - des propriétés d'absence, comme la relation nouvelle de M0, puisque le retrait ne peut
+    pas les exprimer.
+- **Modèle expliqué.** Les explications structurelles portent d'abord sur M1. M2 reste le
+  contre-exemple, expliqué par suffisance plutôt que par nécessité.
+- **Résultats de E3.** Ils seront rapportés sur les deux graines, et non sur la seule
+  graine principale.
+- **Budget k.** On le fait varier (5b) en gardant la même cohorte et les mêmes témoins.

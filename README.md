@@ -95,6 +95,7 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
 | `configs/iter2.yaml` | Fenêtre retenue, protocole strict ; descripteurs du voisinage local calculés en Cypher | `prepare.py`, `descriptors.py` |
 | `configs/iter3.yaml` | Modèles de prédiction M0, M1 et M2 sur les données de `iter2`, trois graines | voir ci-dessous |
+| `configs/iter4.yaml` | Explications E0 à E5 de M1 et M2, fidélité, justesse et stabilité | voir ci-dessous |
 
 Itération 3, après `prepare.py --config configs/iter2.yaml` :
 
@@ -110,6 +111,28 @@ uv run --locked python scripts/compare_models.py --config configs/iter3.yaml
 
 La règle M0 retenue est écrite comme une requête Cypher autonome dans
 `outputs/iter3/m0/rules/rules.cypher` (paramètres `$ids`, `$dataset`, `$cap`).
+
+Itération 4, après l'itération 3 (`train_gbm.py` enregistre aussi le modèle M1) :
+
+```bash
+uv run --locked python scripts/explain_strategies.py --config configs/iter4.yaml  # explications
+uv run --locked python scripts/explanation_report.py --config configs/iter4.yaml  # tableaux
+```
+
+- `explain_strategies.py` explique les 143 blanchiments du test et 50 fausses alertes par
+  modèle, avec cinq stratégies :
+  - E0, tirage aléatoire ;
+  - E1, voisinage, et E2, chemins temporels, extraits en Cypher
+    (`src/xai_aml/explainers/cypher.py`) ;
+  - E3, PGExplainer (M2 seulement) ;
+  - E5, attributs de la cible.
+- Le script contrôle que :
+  - les sélections Cypher sont égales à leur recalcul Python ;
+  - les descripteurs recalculés en Python sont égaux à ceux de Cypher ;
+  - le masque identité redonne les scores enregistrés ;
+  - la justesse calculée en Cypher est égale à celle calculée en Python.
+- Les explications sont enregistrées dans Neo4j, avec les propriétés `run: 'iter4'`,
+  `model` et `strategy`.
 
 ## Vérifications
 
@@ -167,6 +190,46 @@ MATCH c = (v) ((:Account)-[:SENT]->(x:Transaction WHERE x.timestamp < t.timestam
                -[:TO]->(:Account)){2,3} (u)
 WHERE all(i IN range(0, size(x) - 2) WHERE x[i].timestamp <= x[i + 1].timestamp)
 RETURN u, s, t, r, v, c LIMIT 1;
+```
+
+Une explication E1 (voisinage immédiat) de M1 pour une transaction de motif `FAN-OUT` :
+
+```cypher
+MATCH (e:Explanation {run: 'iter4', model: 'M1', strategy: 'E1'})-[:EXPLAINS]->(t:Transaction)
+      -[:IN_PATTERN]->(p:Pattern {type: 'FAN-OUT'})
+WITH e, t, p ORDER BY t.tx_id LIMIT 1
+MATCH (u:Account)-[s0:SENT]->(t)-[r0:TO]->(v:Account)
+MATCH (e)-[i:INCLUDES]->(x:Transaction), (a:Account)-[s:SENT]->(x)-[r:TO]->(b:Account)
+RETURN e, t, u, s0, r0, v, p, i, x, a, s, r, b;
+```
+
+Une explication E2 (chemins temporels) qui retrouve un cycle de blanchiment :
+
+```cypher
+MATCH (e:Explanation {run: 'iter4', model: 'M2', strategy: 'E2'})-[:EXPLAINS]->(t:Transaction)
+      -[:IN_PATTERN]->(p:Pattern {type: 'CYCLE'})
+WHERE EXISTS { (e)-[:INCLUDES]->(:Transaction)-[:IN_PATTERN]->(p) }
+WITH e, t, p ORDER BY t.tx_id LIMIT 1
+MATCH (u:Account)-[s0:SENT]->(t)-[r0:TO]->(v:Account)
+MATCH (e)-[i:INCLUDES]->(x:Transaction), (a:Account)-[s:SENT]->(x)-[r:TO]->(b:Account)
+RETURN e, t, u, s0, r0, v, p, i, x, a, s, r, b;
+```
+
+Justesse par stratégie : part des transactions de l'explication qui appartiennent au motif
+de la cible. La requête complète, avec la partie antérieure du motif, est
+`CORRECTNESS_QUERY` dans `src/xai_aml/neo4j_store.py`.
+
+```cypher
+MATCH (e:Explanation {run: 'iter4'})-[:EXPLAINS]->(t:Transaction)
+WHERE EXISTS { (t)-[:IN_PATTERN]->() } AND e.strategy <> 'E5'
+WITH e, COUNT { (e)-[:INCLUDES]->() } AS size,
+     COUNT { MATCH (e)-[:INCLUDES]->(x:Transaction)
+             WHERE EXISTS { (t)-[:IN_PATTERN]->(:Pattern)<-[:IN_PATTERN]-(x) }
+             RETURN DISTINCT x } AS hits
+WHERE size > 0
+RETURN e.model AS modele, e.strategy AS strategie, count(*) AS n,
+       round(avg(toFloat(hits) / size), 2) AS precision
+ORDER BY modele, strategie;
 ```
 
 ## Périmètre et suite
