@@ -99,17 +99,8 @@ def local_descriptors(store, dataset_id, tx_ids, batch_size=200, path_cap=1000):
 
 def profile_descriptors(store, dataset_id, tx_id, path_cap=1000):
     """`PROFILE` de chaque famille sur une transaction : accès à la base et durée."""
-    def hits(plan):
-        return plan.get("dbHits", 0) + sum(hits(child) for child in plan.get("children", []))
-    report = {}
-    for family, query in QUERIES.items():
-        with store.driver.session(database=store.database) as session:
-            summary = session.run("PROFILE " + query, dataset=dataset_id, ids=[tx_id],
-                                  cap=path_cap).consume()
-        report[family] = {"db_hits": hits(summary.profile),
-                          "milliseconds": summary.result_available_after
-                          + summary.result_consumed_after}
-    return report
+    return {family: store.profile(query, dataset=dataset_id, ids=[tx_id], cap=path_cap)
+            for family, query in QUERIES.items()}
 
 
 def reference_descriptors(frame, tx_ids):

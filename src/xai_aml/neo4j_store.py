@@ -47,6 +47,22 @@ SCHEMA = [
 ]
 
 
+# Justesse : transactions de l'explication qui appartiennent à un motif de la cible, et
+# partie du motif antérieure à la cible (ce qu'une explication causale peut retrouver).
+CORRECTNESS_QUERY = """
+MATCH (e:Explanation {dataset_id: $dataset, run: $run})-[:EXPLAINS]->(t:Transaction)
+WHERE EXISTS { (t)-[:IN_PATTERN]->(:Pattern) }
+RETURN e.id AS id,
+       COUNT { (e)-[:INCLUDES]->() } AS size,
+       COUNT { MATCH (e)-[:INCLUDES]->(x:Transaction)
+               WHERE EXISTS { (t)-[:IN_PATTERN]->(:Pattern)<-[:IN_PATTERN]-(x) }
+               RETURN DISTINCT x } AS hits,
+       COUNT { MATCH (t)-[:IN_PATTERN]->(:Pattern)<-[:IN_PATTERN]-(m:Transaction)
+               WHERE m.timestamp < t.timestamp
+               RETURN DISTINCT m } AS prior_mates
+"""
+
+
 class Neo4jStore:
     def __init__(self):
         load_dotenv(ROOT / ".env")
@@ -66,6 +82,15 @@ class Neo4jStore:
     def query(self, query, **params):
         with self.driver.session(database=self.database) as session:
             return session.run(query, **params).data()
+
+    def profile(self, query, **params):
+        """`PROFILE` d'une requête : accès à la base (db hits) et durée en millisecondes."""
+        def hits(plan):
+            return plan.get("dbHits", 0) + sum(hits(child) for child in plan.get("children", []))
+        with self.driver.session(database=self.database) as session:
+            summary = session.run("PROFILE " + query, **params).consume()
+        return {"db_hits": hits(summary.profile),
+                "milliseconds": summary.result_available_after + summary.result_consumed_after}
 
     def ensure_schema(self):
         for statement in SCHEMA:
@@ -176,6 +201,37 @@ class Neo4jStore:
               SET r.rank = rank, r.score = $scores[rank]
         """, id=record["id"], properties=properties, dataset=record["dataset_id"],
                    target=record["target_tx_id"], selected=selected, scores=scores)
+
+    def save_explanations(self, records, batch_size=500):
+        """Comme `save_explanation`, par lots ; une explication sans transaction (E5)
+        n'a pas de relation `INCLUDES`."""
+        relational = {"metrics", "target_tx_id", "selected_tx_ids", "selected_scores"}
+        for dataset_id in {r["dataset_id"] for r in records}:
+            ids = {t for r in records if r["dataset_id"] == dataset_id
+                   for t in [r["target_tx_id"], *r["selected_tx_ids"]]}
+            self._check_transactions(dataset_id, list(ids), "Une explication")
+        rows = [{"id": r["id"], "dataset_id": r["dataset_id"], "target": r["target_tx_id"],
+                 "selected": r["selected_tx_ids"],
+                 "scores": r.get("selected_scores") or [None] * len(r["selected_tx_ids"]),
+                 "properties": {**{k: v for k, v in r.items() if k not in relational},
+                                "metrics_json": json.dumps(r["metrics"], allow_nan=False)}}
+                for r in records]
+        for start in range(0, len(rows), batch_size):
+            self.query("""
+                UNWIND $rows AS row
+                MERGE (e:Explanation {id: row.id}) SET e += row.properties
+                WITH e, row
+                CALL (e) { OPTIONAL MATCH (e)-[old:EXPLAINS|INCLUDES]->() DELETE old }
+                MATCH (target:Transaction {dataset_id: row.dataset_id, tx_id: row.target})
+                MERGE (e)-[:EXPLAINS]->(target)
+                WITH e, row
+                CALL (e, row) {
+                  UNWIND range(0, size(row.selected) - 1) AS rank
+                  MATCH (t:Transaction {dataset_id: row.dataset_id, tx_id: row.selected[rank]})
+                  MERGE (e)-[r:INCLUDES]->(t)
+                    SET r.rank = rank, r.score = row.scores[rank]
+                }
+            """, rows=rows[start:start + batch_size])
 
     def fetch_explanation(self, explanation_id):
         rows = self.query("""
