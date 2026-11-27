@@ -427,3 +427,147 @@ n'ont aucun historique : aucun des deux comptes n'a émis ni reçu de transactio
   les cycles seulement en complément.
 - La projection `(:Account)-[:PAID]->(:Account)` reste inutile : les chemins de longueur 3
   s'écrivent directement sur `SENT` / `TO` à un coût faible.
+
+---
+
+## Prédire, du plus simple au plus complexe — 28 novembre 2026
+
+**Question.** Les modèles apprennent-ils assez pour que leurs explications portent sur un
+comportement réellement appris (§3, H1) ? Le graphe apporte-t-il quelque chose par rapport
+aux attributs seuls ? M2 utilise-t-il son contexte ? Sur le prototype strict, retirer le
+contexte ne changeait presque rien.
+
+**Changement.** Les données (`iter2`, protocole strict) et la configuration de M2 sont
+inchangées. Seuls les modèles varient.
+
+- **Même échantillon d'apprentissage pour tous** (`training_selection`) : les 457 positifs
+  de train et 1 024 négatifs tirés par graine (42, 43, 44). M2 en écarte en plus les
+  contextes de plus de 1 000 arêtes, dont 36 positifs.
+- **M0** : cinq règles sur les descripteurs Cypher (éventail sortant ≥ d1, éventail
+  entrant ≥ d2, relation nouvelle, chaîne amont, cycle). Le score est le nombre de règles
+  déclenchées.
+  - Les seuils d1 = d2 = 5 sont choisis par l'AP de validation.
+  - La règle finale est une requête Cypher autonome (`outputs/iter3/m0/rules/rules.cypher`).
+    Exécutée dans Neo4j sur les 77 397 cibles de test, elle redonne exactement les scores
+    calculés en Python.
+- **M1** : `HistGradientBoostingClassifier` aux paramètres par défaut, en deux variantes :
+  - attributs propres seuls (25 features) ;
+  - attributs, ports stricts et 13 descripteurs Cypher (40 features).
+
+  Les descripteurs incluent deux nouveaux, de récence : minutes depuis la dernière
+  transaction antérieure de chaque compte. Les montants agrégés sont écartés, car ils
+  mélangeraient des devises.
+- **M2** : Multi-GIN, configuration du prototype.
+  - Les contextes de validation et de test sont reconstruits par lots, pour ne pas garder
+    154 000 contextes en mémoire. Le prototype régénéré est identique au bit près.
+  - Diagnostic « cible seule » : le même modèle prédit avec tous les messages du contexte
+    masqués, sauf ceux de la cible.
+- **Évaluation** (`compare_models.py`) :
+  - ensemble commun : les cibles dont M2 construit le contexte, soit 66 804 en validation et
+    67 102 en test, dont 143 positifs (prévalence 0,21 %) ;
+  - seuil choisi sur la validation (F1 maximal) puis appliqué au test ;
+  - moyenne ± écart-type sur les graines.
+
+```bash
+uv run --locked python scripts/features.py --config configs/iter3.yaml
+uv run --locked python scripts/rules.py --config configs/iter3.yaml
+uv run --locked python scripts/train_gbm.py --config configs/iter3.yaml
+for seed in 42 43 44; do uv run --locked python scripts/train.py --config configs/iter3.yaml --seed $seed; done
+uv run --locked python scripts/compare_models.py --config configs/iter3.yaml
+```
+
+**Mesures** (`outputs/iter3/models.md`, test sauf la première colonne) :
+
+| Modèle | AP validation | AP test | F1 | Précision | Rappel | Rappel à précision ≥ 0,2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Aléatoire | 0,003 | 0,002 | 0,005 | 0,003 | — | 0 |
+| M0 règles | 0,020 | 0,029 | 0,136 | 0,122 | 0,154 | 0,007 |
+| Régression logistique, attributs | 0,024 ± 0,000 | 0,022 ± 0,000 | 0,050 | 0,026 | 0,459 | 0 |
+| M1, attributs | 0,035 ± 0,002 | 0,028 ± 0,001 | 0,069 | 0,042 | 0,245 | 0 |
+| **M1, attributs + graphe** | 0,146 ± 0,063 | **0,111 ± 0,058** | 0,155 ± 0,094 | 0,173 | 0,193 | 0,091 |
+| **M2 Multi-GIN** | 0,104 ± 0,036 | **0,075 ± 0,018** | 0,133 ± 0,034 | 0,104 | 0,207 | 0,040 |
+| M2, cible seule | 0,025 ± 0,004 | 0,028 ± 0,006 | 0,051 | 0,029 | 0,319 | 0,002 |
+
+Pour le tirage aléatoire, le seuil de validation varie d'une graine à l'autre, de 431 à
+52 598 alertes. Son rappel n'a donc pas de sens.
+
+AP de test par groupe : les positifs du groupe contre tous les négatifs.
+
+| Modèle | Tous (143) | Locaux : FAN-IN, FAN-OUT (27) | Longs (67) | Hors motif (49) |
+|---|---:|---:|---:|---:|
+| M0 règles | 0,029 | 0,013 | 0,024 | 0,003 |
+| M1, attributs | 0,028 | 0,012 | 0,016 | 0,005 |
+| M1, attributs + graphe | 0,111 | 0,069 | 0,081 | 0,017 |
+| M2 Multi-GIN | 0,075 | 0,044 | 0,051 | 0,014 |
+| M2, cible seule | 0,028 | 0,014 | 0,017 | 0,005 |
+
+Le détail par type est dans `models.md`. Il compte 9 à 20 positifs par type, et les écarts
+entre graines y sont du même ordre que les moyennes.
+
+**Règles M0** (taux de déclenchement en test, positifs / négatifs) :
+
+| Règle | Positifs | Négatifs |
+|---|---:|---:|
+| Relation nouvelle | 91 % | 5 % |
+| Chaîne amont | 34 % | 16 % |
+| Éventail entrant ≥ 5 | 14 % | 3 % |
+| Cycle | 9 % | 2 % |
+| Éventail sortant ≥ 5 | 13 % | 14 % |
+
+Le seuil de validation (au moins 3 règles) donne 180 alertes en test.
+
+**Coût.**
+
+- **Descripteurs Cypher** des 414 812 transactions : 537 s, réparties en :
+  - degrés : 0,70 ms par transaction ;
+  - récence : 0,55 ms ;
+  - cycles et chemins amont : 0,04 ms à eux deux.
+- Ces temps ont été mesurés pendant les entraînements de M2. Pour les degrés, le coût par
+  transaction reste proche de celui mesuré sans charge à l'itération 2 (0,78 ms).
+- Le compte le plus actif (14 880 virements émis) coûte 148 853 accès pour les degrés, en
+  67 ms. Aucun comptage de chemins n'atteint le plafond.
+- Le recalcul pandas des degrés et de la récence est identique sur les 414 812
+  transactions.
+- La requête Cypher de M0 sur tout le test prend 35 s.
+- M2 prend 6 min 45 par graine (trois graines en parallèle), M1 moins d'une seconde par
+  apprentissage.
+
+**Conclusion.**
+
+- **Jalon J3 atteint** : en AP de test, M1 (0,111 ± 0,058) et M2 (0,075 ± 0,018) dépassent
+  M0 (0,029) et l'aléatoire (0,002), même en retranchant un écart-type. Ils sont 2,6 à 3,8
+  fois meilleurs que les règles pour classer les transactions.
+- **Au seuil de décision, l'avantage disparaît** : le F1 de M1 et M2 (0,16 et 0,13) est
+  proche de celui des règles (0,14). La précision reste basse : au mieux une alerte sur six
+  est vraie.
+- **C'est le graphe qui porte le signal.**
+  - Les attributs propres seuls font à peine mieux que les règles (AP 0,022 à 0,028).
+  - Les ajouter aux descripteurs Cypher multiplie l'AP de M1 par 4.
+  - **M2 utilise réellement son contexte** : le masquer divise son AP par 2,7 (0,075 contre
+    0,028). Expliquer M2 par des éléments de son contexte a donc un sens, ce qui n'était
+    pas le cas du prototype.
+- **La relation nouvelle est la règle la plus discriminante** (91 % des positifs contre 5 %
+  des négatifs). L'éventail sortant ne discrimine pas : il se déclenche autant pour les
+  négatifs (14 %) que pour les positifs (13 %), car beaucoup de comptes licites paient
+  déjà de nombreux destinataires.
+- **Les positifs hors motif sont mal détectés** par tous les modèles (AP ≤ 0,017). Les
+  écarts entre motifs locaux et longs sont faibles devant la variabilité entre graines.
+- **M1 est instable d'une graine à l'autre** (AP de test de 0,075 à 0,178), car il apprend
+  sur 1 481 transactions. M2 l'est moins. Ses meilleurs epochs (16 à 19 sur 20) suggèrent
+  qu'il n'a pas fini d'apprendre.
+- L'exclusion des grands contextes change peu les résultats : sur toutes les cibles de
+  test, l'AP de M0 vaut 0,028 au lieu de 0,029.
+
+**Décisions.**
+
+- L'itération 4 explique **M2**, qui exploite son contexte, et **M1**, le meilleur en AP.
+  On retient pour chacun l'exécution de meilleure AP de validation, sans regarder le test :
+  - M2 : graine 43 (0,134) ;
+  - M1 : graine 42 (0,208).
+- La parade (davantage de négatifs) n'est pas déclenchée. Elle reste une piste
+  d'amélioration, à n'essayer qu'en changeant une seule chose, si les explications
+  l'exigent.
+- Les positifs hors motif ne pourront être évalués que par la fidélité, faute de vérité
+  terrain.
+- Les règles M0 sont leur propre explication. Elles serviront de référence lisible pour la
+  compréhensibilité à l'itération 4.

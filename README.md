@@ -94,6 +94,22 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/context_study.yaml` | Effet du protocole temporel sur les contextes | `window_study.py` |
 | `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
 | `configs/iter2.yaml` | Fenêtre retenue, protocole strict ; descripteurs du voisinage local calculés en Cypher | `prepare.py`, `descriptors.py` |
+| `configs/iter3.yaml` | Modèles de prédiction M0, M1 et M2 sur les données de `iter2`, trois graines | voir ci-dessous |
+
+Itération 3, après `prepare.py --config configs/iter2.yaml` :
+
+```bash
+uv run --locked python scripts/features.py --config configs/iter3.yaml   # descripteurs Cypher
+uv run --locked python scripts/rules.py --config configs/iter3.yaml      # M0, règles
+uv run --locked python scripts/train_gbm.py --config configs/iter3.yaml  # M1, boosting
+for seed in 42 43 44; do
+  uv run --locked python scripts/train.py --config configs/iter3.yaml --seed $seed  # M2
+done
+uv run --locked python scripts/compare_models.py --config configs/iter3.yaml
+```
+
+La règle M0 retenue est écrite comme une requête Cypher autonome dans
+`outputs/iter3/m0/rules/rules.cypher` (paramètres `$ids`, `$dataset`, `$cap`).
 
 ## Vérifications
 
