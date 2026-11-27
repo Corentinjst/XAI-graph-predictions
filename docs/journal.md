@@ -210,3 +210,123 @@ Comparer une explication à son motif devient une requête sur le graphe : on su
 **Décision.** Ce schéma sert désormais de base aux règles Cypher, aux features et aux
 explications. La projection `(:Account)-[:PAID]->(:Account)` du cadrage, utile aux
 chemins et aux cycles, ne sera ajoutée que si les requêtes de chemins l'exigent.
+
+---
+
+## Ne voir que le passé — 27 novembre 2026
+
+**Question.** Quelles informations sont réellement disponibles au moment de prédire une
+transaction (§2 du sujet), et que change le fait de s'y restreindre ?
+
+**Audit des entrées du modèle** (fenêtre retenue, lecture seule) :
+
+- **Attributs propres** (montant, devise, format, horodatage) : connus au moment de la
+  transaction. L'encodeur est appris sur le train seul.
+- **Contexte** : le voisinage à 2 sauts est pris dans tout le graphe visible de la
+  partition, transactions postérieures comprises.
+- **Ports IBM** : `add_ports()` numérote les voisins d'un compte par ordre de première
+  apparition, avec un tri instable.
+  - Quand un compte reçoit de plusieurs voisins dans la même minute, leur ordre est
+    arbitraire, et il change quand on ajoute des transactions ultérieures : les ports de
+    8 086 arêtes de train diffèrent entre le graphe de train et celui de validation.
+  - Toutes ces différences sont des égalités de minute.
+- **La minute partagée est fréquente chez les illicites.** 47,5 % des positifs et 66,7 % des
+  transactions de motif partagent leur minute avec une autre transaction du même compte,
+  contre 15,8 % des négatifs.
+
+**Changement.** Seul le protocole temporel change (`data.temporal: strict`) : fenêtre,
+attributs, modèle et explicateur restent ceux de l'itération précédente.
+
+- Le contexte est le voisinage à 2 sauts dans le graphe des transactions d'une minute
+  **strictement antérieure**, plus la cible (`ContextIndex`).
+- La même minute est exclue, faute de pouvoir l'ordonner : l'horodatage est à la minute et
+  l'ordre du CSV n'est pas chronologique.
+- Les ports sont recalculés avec la même définition, mais sans dépendre de la même minute :
+  des voisins apparus dans la même minute partagent un port (`strict_ports`).
+- Le mode `retrospective` reste la valeur par défaut. Les exports du prototype régénérés
+  sont identiques au bit près, et l'étude des fenêtres donne les mêmes chiffres.
+- Tests (`tests/test_temporal.py`) :
+  - contextes comparés à une référence brute pour les trois règles ;
+  - aucune arête de minute ≥ à celle de la cible ;
+  - ports invariants à l'ajout de transactions futures ;
+  - ports égaux à ceux d'IBM en l'absence d'égalités ;
+  - rejet d'une configuration qui diverge des données préparées.
+
+```bash
+uv run --locked python scripts/window_study.py --config configs/context_study.yaml
+uv run --locked python scripts/prepare.py --config configs/prototype_causal.yaml
+uv run --locked python scripts/train.py --config configs/prototype_causal.yaml
+uv run --locked python scripts/explain.py --config configs/prototype_causal.yaml
+uv run --locked python scripts/prepare.py --config configs/iter2.yaml
+```
+
+**Effet sur les contextes** : fenêtre retenue, 2 sauts, tous les positifs et 300 négatifs
+tirés par partition (`outputs/context_study/window_study.json`).
+
+| Partition | Contexte | Taille médiane (+ / −) | Part postérieure (+ / −) | Exclus > 1 000 (+ / −) | Positifs de motif voyant une autre transaction du motif | dont postérieures |
+|---|---|---:|---:|---:|---:|---:|
+| train | rétrospectif | 10 / 11 | 45 % / 51 % | 11 % / 9 % | 63 % | 50 % |
+| train | strict | 4 / 4 | 0 | 8 % / 6 % | 42 % | 0 |
+| validation | rétrospectif | 17 / 14 | 15 % / 15 % | 9 % / 8 % | 80 % | 17 % |
+| validation | strict | 12 / 12 | 0 | 8 % / 8 % | 75 % | 0 |
+| test | rétrospectif | 20 / 15 | 18 % / 14 % | 7 % / 11 % | 70 % | 12 % |
+| test | strict | 15 / 12 | 0 | 7 % / 11 % | 65 % | 0 |
+
+La règle `inclusive` (même minute comprise), mesurée pour la sensibilité, est très proche
+de la règle stricte : taille médiane 16 / 12 en test, 7 % / 1 % d'arêtes de la même minute.
+
+**Effet sur les ports** (`data/processed/iter2` comparé à `iter1`) :
+
+- Les ports changent pour 6,6 % des transactions de train, 7,2 % de validation et 7,1 % de
+  test. Ils ne font que baisser, puisque les égalités prennent le plus petit rang.
+- Les positifs sont bien plus touchés : 35 % en train (160 sur 457), 32 % en validation et
+  30 % en test. Le port sortant porte l'essentiel des écarts, car un émetteur en éventail
+  envoie plusieurs virements dans la même minute.
+
+**Prototype en mode strict** : même fenêtre, mêmes données, même graine que la référence
+locale (`outputs/prototype_causal`).
+
+| Mesure | Rétrospectif | Strict |
+|---|---:|---:|
+| Contextes de train exclus (dont positifs) | 63 (5) | 28 (1) |
+| Meilleur epoch | 5 | 1 |
+| AP validation, Multi-GIN / régression logistique | 0,0210 / 0,0019 | 0,0181 / 0,0025 |
+| AP test, Multi-GIN / régression logistique | 0,0018 / 0,0021 | 0,0006 / 0,0011 |
+| Comprehensiveness PG / aléatoire (8 cas de test) | 0,080 / 0,077 | 0,001 / 0,001 |
+| Sufficiency gap PG / aléatoire | 0,128 / 0,133 | 0,029 / 0,029 |
+| Classe préservée | 7 / 8 | 5 / 8 |
+
+La régression logistique change elle aussi : elle n'utilise pas les ports, mais elle est
+apprise sur les contextes admis, qui ne sont plus les mêmes.
+
+**Conclusion.**
+
+- **Le protocole rétrospectif entraînait le modèle sur des contextes qu'il ne verra jamais
+  au moment de prédire.** En train, la moitié des arêtes d'un contexte sont postérieures à
+  la cible, contre 14 à 18 % en test. La moitié des transactions de motif visibles par un
+  positif de train appartiennent à son futur.
+- La restriction stricte réduit fortement les contextes de train (médiane de 10 à 4). Elle
+  touche peu ceux de test, dont le passé couvre déjà l'essentiel de la fenêtre. Le biais
+  entre train et test disparaît.
+- **Une explication causale ne peut désigner que la partie antérieure d'un motif.** En test,
+  65 % des positifs de motif voient au moins une autre transaction de leur motif dans le
+  contexte strict. Pour les autres, seuls les attributs propres ou un contexte hors motif
+  peuvent expliquer la prédiction.
+- **Le prototype strict ne permet pas de conclure** (2 positifs en test), mais il fonctionne
+  de bout en bout. Le modèle y dépend à peine de son contexte : retirer celui-ci ne change
+  presque pas la prédiction (comprehensiveness 0,001). Ce point devra être vérifié sur la
+  grande fenêtre.
+
+**Jalon J2 atteint** : un test garantit qu'aucune information postérieure n'entre dans les
+contextes ni dans les ports, et l'effet est mesuré.
+
+**Décisions.**
+
+- Toutes les itérations suivantes utilisent le protocole strict : `configs/iter2.yaml`,
+  dataset `ccc478f125007695`. Ses transactions sont identiques à celles de l'itération 1,
+  et l'import Neo4j a pris 70 s.
+- Le mode rétrospectif ne sert plus qu'à reproduire les entrées précédentes du journal.
+- La justesse d'une explication sera mesurée par rapport à la partie du motif **antérieure à
+  la cible et présente dans son contexte**.
+- Neo4j contient désormais quatre datasets : prototype et itération 1 en rétrospectif,
+  prototype et itération 2 en strict.

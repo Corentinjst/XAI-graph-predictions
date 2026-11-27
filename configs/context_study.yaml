@@ -1,0 +1,21 @@
+# Effet de la règle temporelle sur les contextes : mesures seulement, aucun entraînement.
+# retrospective : tout le graphe visible de la partition (prototype) ;
+# strict : minutes strictement antérieures à la cible ; inclusive : même minute comprise.
+seed: 42
+source: data/raw/HI-Small_Trans.csv
+patterns: data/raw/HI-Small_Patterns.txt
+split_fractions: [0.6, 0.2, 0.2]
+hops: 2
+context_caps: [1000, 3000, 10000]
+context_rules: [retrospective, strict, inclusive]
+negatives_per_split: 300
+windows:
+  - name: proto_3h
+    start: "2022-09-01 01:00:00"
+    train_end: "2022-09-01 03:00:00"
+    validation_end: "2022-09-01 03:30:00"
+    end: "2022-09-01 04:00:00"
+  - name: sep03_48h
+    start: "2022-09-03 00:00:00"
+    end: "2022-09-05 00:00:00"
+output: outputs/context_study

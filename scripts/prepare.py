@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 
 from xai_aml.common import ROOT, file_sha256, load_config, write_json
-from xai_aml.data import build_graphs, read_subset, window_boundaries
+from xai_aml.data import build_graphs, read_subset, temporal_rule, window_boundaries
 from xai_aml.neo4j_store import Neo4jStore
 from xai_aml.patterns import match_patterns, pattern_records, pattern_summary, read_patterns
 
@@ -68,7 +68,7 @@ def main():
         # Fichier séparé : la vérité terrain n'entre jamais dans les graphes d'apprentissage.
         patterns[0].to_parquet(folder / "patterns.parquet", index=False)
         write_json(folder / "patterns.json", patterns[2])
-    graphs, encoder = build_graphs(restored)
+    graphs, encoder = build_graphs(restored, temporal_rule(config))
     restored.to_parquet(folder / "transactions.parquet", index=False)
     for split, graph in graphs.items():
         torch.save(graph, folder / f"{split}.pt")

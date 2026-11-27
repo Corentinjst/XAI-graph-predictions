@@ -1,0 +1,37 @@
+# Prototype (même fenêtre que configs/prototype.yaml) avec le protocole temporel strict :
+# contexte et ports limités aux minutes strictement antérieures à la cible.
+seed: 42
+data:
+  source: data/raw/HI-Small_Trans.csv
+  start: "2022-09-01 01:00:00"
+  train_end: "2022-09-01 03:00:00"
+  validation_end: "2022-09-01 03:30:00"
+  end: "2022-09-01 04:00:00"
+  processed: data/processed/prototype_causal
+  temporal: strict
+model:
+  hidden_dim: 32
+  layers: 2
+  edge_updates: true
+  reverse_mp: true
+  ego: true
+  ports: true
+training:
+  device: cpu
+  threads: 2
+  epochs: 20
+  batch_size: 64
+  learning_rate: 0.003
+  max_train_negatives: 1024
+  max_context_edges: 1000
+explanation:
+  epochs: 15
+  learning_rate: 0.003
+  training_cases: 64
+  validation_cases: 16
+  test_cases: 8
+  top_k: 5
+  edge_size: 0.005
+  edge_entropy: 0.1
+  random_repeats: 10
+output: outputs/prototype_causal

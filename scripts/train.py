@@ -12,14 +12,14 @@ import torch_geometric
 from sklearn.linear_model import LogisticRegression
 
 from xai_aml.common import ROOT, load_config, seed_everything, state_fingerprint, write_json
-from xai_aml.data import ContextIndex, collate_contexts
+from xai_aml.data import ContextIndex, check_temporal, collate_contexts
 from xai_aml.evaluation import prediction_metrics
 from xai_aml.model import MultiGIN
 
 
-def build_examples(graph, indices, config):
+def build_examples(graph, indices, config, temporal):
     context_index = ContextIndex(graph, config["model"]["layers"],
-                                 config["training"]["max_context_edges"])
+                                 config["training"]["max_context_edges"], temporal)
     examples, accepted, excluded = [], [], []
     for index in indices:
         context = context_index.context(int(index))
@@ -54,6 +54,7 @@ def main():
     out = ROOT / config["output"]
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((folder / "manifest.json").read_text())
+    temporal = check_temporal(manifest, config)
     graphs = {split: torch.load(folder / f"{split}.pt", weights_only=False)
               for split in ("train", "validation", "test")}
     # Sous-échantillonner les négatifs UNIQUEMENT pour l'entraînement pédagogique.
@@ -67,7 +68,8 @@ def main():
                  "test": graphs["test"].target_indices.numpy()}
     examples, indices, coverage = {}, {}, {}
     for split in graphs:
-        examples[split], indices[split], excluded = build_examples(graphs[split], selection[split], config)
+        examples[split], indices[split], excluded = build_examples(
+            graphs[split], selection[split], config, temporal)
         coverage[split] = {
             "requested": len(selection[split]), "evaluated": len(indices[split]),
             "excluded_large_context": len(excluded),
@@ -114,7 +116,7 @@ def main():
     baseline.fit(graph.edge_attr[indices["train"]][:, feature_columns].numpy(), labels["train"])
     report = {"dataset_id": manifest["dataset_id"], "seed": config["seed"],
               "best_epoch": best_epoch, "coverage": coverage, "history": history,
-              "metrics": {}, "config": config,
+              "metrics": {}, "config": config, "temporal": temporal,
               "versions": {"python": platform.python_version(), "torch": torch.__version__,
                            "pyg": torch_geometric.__version__},
               "limitations": ["petite fenêtre synthétique; peu de positifs",

@@ -1,4 +1,15 @@
-"""Les labels et identifiants restent séparés des attributs fournis au GNN."""
+"""Les labels et identifiants restent séparés des attributs fournis au GNN.
+
+Protocole temporel (`data.temporal`) :
+
+- `retrospective` (prototype) : le contexte et les ports utilisent tout le graphe visible
+  de la partition, transactions postérieures comprises ;
+- `strict` : seules les transactions d'une minute strictement antérieure à la cible sont
+  connues. L'horodatage IBM est à la minute et l'ordre du CSV n'est pas chronologique :
+  les virements de la même minute ne peuvent pas être ordonnés, ils sont donc ignorés.
+
+`inclusive` (minute ≤ cible) n'existe que pour mesurer la sensibilité des contextes.
+"""
 
 import hashlib
 import json
@@ -21,6 +32,12 @@ CANONICAL = [
     "to_account", "timestamp", "amount_received", "receiving_currency", "amount_paid",
     "payment_currency", "payment_format", "label", "split",
 ]
+TEMPORAL_RULES = ("retrospective", "strict")
+CONTEXT_RULES = (*TEMPORAL_RULES, "inclusive")
+PROTOCOLS = {
+    "retrospective": "retrospective; cumulative context through end of each split",
+    "strict": "strict; context and ports use only transactions of strictly earlier minutes",
+}
 
 
 def window_boundaries(cfg):
@@ -83,8 +100,24 @@ def assign_splits(df, boundaries):
     return df
 
 
+def temporal_rule(config):
+    rule = config["data"].get("temporal", "retrospective")
+    if rule not in TEMPORAL_RULES:
+        raise ValueError(f"Protocole temporel inconnu : {rule}.")
+    return rule
+
+
+def check_temporal(manifest, config):
+    """Les données préparées et la configuration doivent suivre le même protocole."""
+    expected, found = temporal_rule(config), manifest.get("temporal", "retrospective")
+    if found != expected:
+        raise ValueError(f"Données préparées en mode {found}, configuration en mode {expected}.")
+    return expected
+
+
 def read_subset(config):
     cfg = config["data"]
+    rule = temporal_rule(config)
     path = ROOT / cfg["source"]
     digest = file_sha256(path)
     boundaries = window_boundaries(cfg)
@@ -96,10 +129,13 @@ def read_subset(config):
     window = {k: cfg[k] for k in ("source", "start", "train_end", "validation_end", "end",
                                   "processed")}
     identity = {"source_sha256": digest, "window": window, "schema_version": 1}
+    if rule != "retrospective":
+        # Ajout conditionnel : les identifiants des datasets rétrospectifs ne changent pas.
+        identity["temporal"] = rule
     dataset_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     manifest = {**identity, "dataset_id": dataset_id, "source_rows": offset,
                 "selected_rows": len(df), "splits": split_summary(df),
-                "protocol": "retrospective; cumulative context through end of each split"}
+                "protocol": PROTOCOLS[rule]}
     return df, manifest
 
 
@@ -126,11 +162,32 @@ def raw_numeric(df, ports):
     ])
 
 
-def graph_structure(df):
+def strict_ports(df):
+    """Ports IBM sans dépendance à la même minute ni au futur.
+
+    Port entrant de u→v : nombre de voisins entrants distincts de v apparus strictement
+    avant la première minute de u→v (port sortant : symétrique, autour de u). Les voisins
+    apparus dans la même minute partagent le même port. Sans égalité de minute, le
+    résultat est celui de `GraphData.add_ports()`, dont le tri instable ordonne les
+    égalités arbitrairement et en fonction des transactions ajoutées ensuite.
+    """
+    ports = []
+    for node, neighbour in (("target", "source"), ("source", "target")):
+        first = (df.groupby([node, neighbour], sort=False).timestamp.min()
+                 .rename("first").reset_index())
+        first["port"] = first.groupby(node)["first"].rank(method="min") - 1
+        ports.append(df[[node, neighbour]].merge(first, on=[node, neighbour], how="left")
+                     .port.to_numpy())
+    return np.column_stack(ports).astype(np.float32)
+
+
+def graph_structure(df, temporal="retrospective"):
     """Réutiliser les ports IBM, calculés uniquement sur le contexte autorisé."""
     accounts = sorted(set(df.source) | set(df.target))
     index = {account: i for i, account in enumerate(accounts)}
     edges = torch.tensor([df.source.map(index).tolist(), df.target.map(index).tolist()])
+    if temporal == "strict":
+        return edges, accounts, strict_ports(df)
     data = GraphData(x=torch.ones(len(accounts), 1), edge_index=edges,
                      edge_attr=torch.empty(len(df), 0),
                      timestamps=torch.tensor(df.timestamp.to_numpy()))
@@ -161,13 +218,15 @@ def encode_features(df, ports, encoder):
     return torch.tensor(np.column_stack(features), dtype=torch.float32), names
 
 
-def build_graphs(df):
+def build_graphs(df, temporal="retrospective"):
+    if temporal not in TEMPORAL_RULES:
+        raise ValueError(f"Protocole temporel inconnu : {temporal}.")
     graphs, encoder = {}, None
     names = []
     for name, visible in (("train", ["train"]), ("validation", ["train", "validation"]),
                           ("test", ["train", "validation", "test"])):
         part = df[df.split.isin(visible)].reset_index(drop=True)
-        edge_index, accounts, ports = graph_structure(part)
+        edge_index, accounts, ports = graph_structure(part, temporal)
         if encoder is None:
             encoder = fit_encoder(part, ports)
         edge_attr, names = encode_features(part, ports, encoder)
@@ -184,33 +243,59 @@ def build_graphs(df):
 
 @dataclass
 class ContextIndex:
-    """Voisinage exact à L sauts ; les gros cas sont signalés, jamais tronqués."""
+    """Voisinage exact à L sauts ; les gros cas sont signalés, jamais tronqués.
+
+    Hors mode rétrospectif, le voisinage est pris dans le graphe des transactions
+    antérieures à la cible (minute < cible en `strict`, ≤ en `inclusive`), cible ajoutée.
+    """
     graph: Data
     hops: int
     max_edges: int
+    temporal: str = "retrospective"
 
     def __post_init__(self):
+        if self.temporal not in CONTEXT_RULES:
+            raise ValueError(f"Règle de contexte inconnue : {self.temporal}.")
         self.pairs = self.graph.edge_index.T.numpy()
-        self.incident = [[] for _ in range(self.graph.num_nodes)]
-        for i, (u, v) in enumerate(self.pairs):
-            self.incident[u].append(i)
+        order = np.arange(len(self.pairs))
+        if self.temporal != "retrospective":
+            self.times = self.graph.timestamps.numpy()
+            # Listes d'incidence triées par (minute, indice) : coupure par recherche binaire.
+            order = np.lexsort((order, self.times))
+        incident = [[] for _ in range(self.graph.num_nodes)]
+        for i in order.tolist():
+            u, v = self.pairs[i]
+            incident[u].append(i)
             if u != v:
-                self.incident[v].append(i)
+                incident[v].append(i)
+        self.incident = incident
+        if self.temporal != "retrospective":
+            self.incident_times = [self.times[edges] for edges in incident]
+
+    def _visible(self, node, limit):
+        edges = self.incident[node]
+        if self.temporal == "retrospective":
+            return edges
+        side = "left" if self.temporal == "strict" else "right"
+        return edges[:np.searchsorted(self.incident_times[node], limit, side=side)]
 
     def edge_ids(self, target_index):
         """Arêtes du contexte exact, ou None au-delà du plafond (sans tronquer)."""
+        limit = self.times[target_index] if self.temporal != "retrospective" else None
         vertices = set(self.pairs[target_index].tolist())
         frontier = set(vertices)
         for _ in range(self.hops):
-            candidates = {i for u in frontier for i in self.incident[u]}
+            candidates = {i for u in frontier for i in self._visible(u, limit)}
+            candidates.add(target_index)
             # Chaque arête candidate appartient au contexte final : arrêt anticipé exact.
             if len(candidates) > self.max_edges:
                 return None, vertices
             discovered = {int(v) for i in candidates for v in self.pairs[i]}
             frontier = discovered - vertices
             vertices.update(discovered)
-        edges = sorted({i for u in vertices for i in self.incident[u]
-                        if all(int(v) in vertices for v in self.pairs[i])})
+        edges = {i for u in vertices for i in self._visible(u, limit)
+                 if all(int(v) in vertices for v in self.pairs[i])}
+        edges = sorted(edges | {target_index})
         if len(edges) > self.max_edges:
             return None, vertices
         return edges, vertices

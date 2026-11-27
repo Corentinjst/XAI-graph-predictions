@@ -64,6 +64,37 @@ uv run --locked python scripts/explain.py --seed 43
 uv run --locked python scripts/compare_explanations.py
 ```
 
+## Protocole temporel
+
+`data.temporal` fixe ce que le modèle peut connaître au moment de prédire une transaction.
+
+- **`retrospective`** (valeur par défaut, prototype et itération 1) : tout le graphe visible
+  de la partition, y compris les transactions postérieures.
+- **`strict`** : seulement les transactions d'une minute strictement antérieure. Les
+  virements de la même minute sont ignorés, pour deux raisons :
+  - l'horodatage IBM est à la minute ;
+  - l'ordre du CSV n'est pas chronologique.
+
+  Les ports IBM sont recalculés selon la même règle.
+
+Les données préparées enregistrent leur protocole. `train.py` et `explain.py` refusent une
+configuration qui ne suit pas le même.
+
+## Études et configurations
+
+`docs/journal.md` décrit chaque étape de la démarche. Chaque configuration se relance avec
+les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge aussi
+`HI-Small_Patterns.txt`, la vérité terrain des motifs de blanchiment.
+
+| Configuration | Rôle | Scripts |
+|---|---|---|
+| `configs/prototype.yaml` | Prototype, protocole rétrospectif | `prepare.py`, `train.py`, `explain.py` |
+| `configs/window_study.yaml` | Comparer six fenêtres, sans entraînement | `window_study.py` |
+| `configs/iter1.yaml` | Fenêtre retenue (3 au 5 septembre) et vérité terrain | `prepare.py` |
+| `configs/context_study.yaml` | Effet du protocole temporel sur les contextes | `window_study.py` |
+| `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
+| `configs/iter2.yaml` | Fenêtre retenue, protocole strict | `prepare.py` |
+
 ## Vérifications
 
 ```bash

@@ -2,7 +2,8 @@
 
 Pour chaque fenêtre : volume, positifs par partition et par motif, taux de
 rattachement de la vérité terrain et couverture des contextes à L sauts selon
-le plafond de taille. Aucune donnée n'est écrite dans Neo4j.
+le plafond de taille et la règle temporelle (`context_rules`). Aucune donnée
+n'est écrite dans Neo4j.
 """
 
 import argparse
@@ -31,26 +32,49 @@ def boundaries_for(window, fractions):
     return [start, *middle, end]
 
 
-def context_sizes(df, split, hops, cap, negatives, rng):
-    """Taille exacte du contexte (ou > cap) pour les positifs et des négatifs tirés."""
+def context_sizes(df, split, hops, cap, negatives, rng, rules, attempts=None):
+    """Taille exacte du contexte (ou > cap) pour les positifs et des négatifs tirés.
+
+    Pour chaque règle temporelle : tailles par classe. En rétrospectif, part des arêtes du
+    contexte postérieures à la cible ou de la même minute. Pour les positifs de motif,
+    transactions du même motif présentes dans le contexte.
+    """
     part = df[df.split.isin(VISIBLE[split])].reset_index(drop=True)
     codes, accounts = pd.factorize(pd.concat([part.source, part.target], ignore_index=True))
     edges = torch.tensor(np.stack([codes[:len(part)], codes[len(part):]]), dtype=torch.long)
-    graph = Data(x=torch.ones(len(accounts), 1), edge_index=edges)
-    index = ContextIndex(graph, hops, cap)
+    times = part.timestamp.to_numpy()
+    graph = Data(x=torch.ones(len(accounts), 1), edge_index=edges,
+                 timestamps=torch.tensor(times))
     targets = part.index[part.split.eq(split)]
     labels = part.label.to_numpy()
     positive = targets[labels[targets] == 1].to_numpy()
     negative = targets[labels[targets] == 0].to_numpy()
     negative = rng.choice(negative, min(negatives, len(negative)), replace=False)
-    sizes = {}
-    for name, chosen in (("positive", positive), ("negative", negative)):
-        values = []
-        for i in chosen:
-            ids, _ = index.edge_ids(int(i))
-            values.append(np.inf if ids is None else len(ids))
-        sizes[name] = np.array(values, dtype=float)
-    return sizes
+    attempt = (part.tx_id.map(attempts).fillna(-1).astype(int).to_numpy()
+               if attempts is not None else np.full(len(part), -1))
+    results = {}
+    for rule in rules:
+        index = ContextIndex(graph, hops, cap, rule)
+        sizes, later, same_minute, pattern = {}, {}, {}, []
+        for name, chosen in (("positive", positive), ("negative", negative)):
+            values, late, same = [], [], []
+            for i in chosen:
+                ids, _ = index.edge_ids(int(i))
+                values.append(np.inf if ids is None else len(ids))
+                if ids is None:
+                    continue
+                others = np.array([j for j in ids if j != i], dtype=np.int64)
+                if len(others):
+                    late.append(float((times[others] > times[i]).mean()))
+                    same.append(float((times[others] == times[i]).mean()))
+                if name == "positive" and attempt[i] >= 0:
+                    mates = others[attempt[others] == attempt[i]]
+                    pattern.append((len(mates), int((times[mates] > times[i]).sum())))
+            sizes[name] = np.array(values, dtype=float)
+            later[name], same_minute[name] = late, same
+        results[rule] = {"sizes": sizes, "later": later, "same_minute": same_minute,
+                         "pattern": pattern, "pattern_positives": int((attempt[positive] >= 0).sum())}
+    return results
 
 
 def coverage(sizes, caps):
@@ -64,6 +88,23 @@ def coverage(sizes, caps):
                for c in caps},
         }
     return out
+
+
+def temporal_profile(result):
+    """Résumé des mesures temporelles d'une règle (contextes sous le plus grand plafond)."""
+    def mean(values):
+        return float(np.mean(values)) if values else None
+    pattern = np.array(result["pattern"], dtype=float).reshape(-1, 2)
+    mates, late = pattern[:, 0], pattern[:, 1]
+    return {
+        "mean_share_later": {k: mean(v) for k, v in result["later"].items()},
+        "mean_share_same_minute": {k: mean(v) for k, v in result["same_minute"].items()},
+        "pattern_positives": result["pattern_positives"],
+        "pattern_positives_within_cap": len(pattern),
+        "pattern_positives_with_mates": float((mates > 0).mean()) if len(pattern) else None,
+        "pattern_mates_median": float(np.median(mates)) if len(pattern) else None,
+        "pattern_mates_share_later": float(late.sum() / mates.sum()) if mates.sum() else None,
+    }
 
 
 def global_match(path, lines, digest):
@@ -95,14 +136,18 @@ def study(window, config, lines, attempts, digest, rng):
         "patterns": report, "splits": {},
     }
     caps = config["context_caps"]
+    rules = config.get("context_rules", ["retrospective"])
+    attempt_of = dict(zip(matches.tx_id, matches.attempt))
     for split in ("train", "validation", "test"):
         part = df[df.split == split]
-        sizes = context_sizes(df, split, config["hops"], max(caps),
-                              config["negatives_per_split"], rng)
+        measured = context_sizes(df, split, config["hops"], max(caps),
+                                 config["negatives_per_split"], rng, rules, attempt_of)
         result["splits"][split] = {
             "transactions": len(part), "positive": int(part.label.sum()),
             "prevalence": float(part.label.mean()) if len(part) else None,
-            **summary[split], "coverage": coverage(sizes, caps),
+            **summary[split],
+            "contexts": {rule: {"coverage": coverage(m["sizes"], caps), **temporal_profile(m)}
+                         for rule, m in measured.items()},
         }
     result["seconds"] = time.perf_counter() - started
     return result
@@ -110,21 +155,49 @@ def study(window, config, lines, attempts, digest, rng):
 
 def table(results, caps):
     cap = caps[0]
-    header = ("| Fenêtre | Transactions | Positifs (train / val / test) | Rattachement | "
-              f"Positifs test exclus > {cap} | Négatifs test exclus > {cap} | Motifs en test |")
-    rows = [header, "|" + "---|" * 7]
+    header = ("| Fenêtre | Contexte | Transactions | Positifs (train / val / test) | "
+              f"Rattachement | Positifs test exclus > {cap} | Négatifs test exclus > {cap} | "
+              "Motifs en test |")
+    rows = [header, "|" + "---|" * 8]
     for r in results:
         s = r["splits"]
         types = s["test"]["by_type"]
         present = sum(types[t] > 0 for t in PATTERN_TYPES)
         rate = r["patterns"]["match_rate"]
-        rows.append(
-            f"| {r['name']} | {r['transactions']:,} | "
-            f"{s['train']['positive']} / {s['validation']['positive']} / {s['test']['positive']} | "
-            f"{'—' if rate is None else f'{rate:.1%}'} | "
-            f"{s['test']['coverage']['positive'][f'excluded_above_{cap}']:.0%} | "
-            f"{s['test']['coverage']['negative'][f'excluded_above_{cap}']:.0%} | "
-            f"{present} / {len(PATTERN_TYPES)} |")
+        for rule, measured in s["test"]["contexts"].items():
+            excluded = measured["coverage"]
+            rows.append(
+                f"| {r['name']} | {rule} | {r['transactions']:,} | "
+                f"{s['train']['positive']} / {s['validation']['positive']} / "
+                f"{s['test']['positive']} | "
+                f"{'—' if rate is None else f'{rate:.1%}'} | "
+                f"{excluded['positive'][f'excluded_above_{cap}']:.0%} | "
+                f"{excluded['negative'][f'excluded_above_{cap}']:.0%} | "
+                f"{present} / {len(PATTERN_TYPES)} |")
+    return "\n".join(rows)
+
+
+def temporal_table(results):
+    """Effet de la règle temporelle sur les contextes de test (plus grand plafond)."""
+    def pct(value):
+        return "—" if value is None else f"{value:.0%}"
+    header = ("| Fenêtre | Contexte | Taille médiane + / − | Part postérieure + / − | "
+              "Part même minute + / − | Positifs de motif avec ≥ 1 transaction du motif | "
+              "Transactions du motif (médiane) | dont postérieures |")
+    rows = [header, "|" + "---|" * 8]
+    for r in results:
+        for rule, m in r["splits"]["test"]["contexts"].items():
+            c = m["coverage"]
+            later, same = m["mean_share_later"], m["mean_share_same_minute"]
+            rows.append(
+                f"| {r['name']} | {rule} | "
+                f"{c['positive']['median_edges_within_largest_cap']:.0f} / "
+                f"{c['negative']['median_edges_within_largest_cap']:.0f} | "
+                f"{pct(later['positive'])} / {pct(later['negative'])} | "
+                f"{pct(same['positive'])} / {pct(same['negative'])} | "
+                f"{pct(m['pattern_positives_with_mates'])} | "
+                f"{'—' if m['pattern_mates_median'] is None else f'{m['pattern_mates_median']:.0f}'} | "
+                f"{pct(m['pattern_mates_share_later'])} |")
     return "\n".join(rows)
 
 
@@ -149,6 +222,8 @@ def main():
     out = ROOT / config["output"]
     out.mkdir(parents=True, exist_ok=True)
     markdown = table(results, config["context_caps"])
+    if len(config.get("context_rules", ["retrospective"])) > 1:
+        markdown += "\n\n" + temporal_table(results)
     write_json(out / "window_study.json", {
         "source_sha256": digest, "patterns_sha256": file_sha256(ROOT / config["patterns"]),
         "config": config, "global_match": overall, "windows": results,

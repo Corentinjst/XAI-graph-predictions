@@ -9,7 +9,7 @@ import pandas as pd
 import torch
 
 from xai_aml.common import ROOT, load_config, seed_everything, state_fingerprint, write_json
-from xai_aml.data import ContextIndex
+from xai_aml.data import ContextIndex, check_temporal
 from xai_aml.evaluation import evaluate_context
 from xai_aml.explainers.pg_explainer import TransactionPGExplainer, topk_context
 from xai_aml.model import load_model
@@ -66,13 +66,15 @@ def main():
     manifest = json.loads((folder / "manifest.json").read_text())
     if manifest["dataset_id"] != checkpoint["dataset_id"]:
         raise ValueError("Le modèle et les données proviennent de sous-ensembles différents.")
+    temporal = check_temporal(manifest, config)
     model.requires_grad_(False)
     original_fingerprint = state_fingerprint(model)
     graphs, cases = {}, {}
     for split in ("train", "validation", "test"):
         graph = torch.load(folder / f"{split}.pt", weights_only=False)
         graphs[split] = graph
-        index = ContextIndex(graph, config["model"]["layers"], config["training"]["max_context_edges"])
+        index = ContextIndex(graph, config["model"]["layers"],
+                             config["training"]["max_context_edges"], temporal)
         scores = None
         if split == "train":
             indices = checkpoint["train_indices"]
@@ -145,7 +147,7 @@ def main():
     keys = ("sufficiency_gap", "comprehensiveness", "random_sufficiency_gap_mean",
             "random_comprehensiveness_mean", "class_preserved", "explanation_seconds")
     report = {
-        "seed": seed, "history": history, "records": records,
+        "seed": seed, "temporal": temporal, "history": history, "records": records,
         "test_means": {key: float(np.mean([r["metrics"][key] for r in test_records])) for key in keys},
         "model_unchanged": True, "checkpoint_reload_verified": True,
         "cohort": "inspection: positives, scores élevés et négatives; non représentative",

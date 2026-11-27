@@ -16,7 +16,13 @@ Adaptations situées dans `src/xai_aml/` :
 - contextes exacts à deux sauts, disjoints par transaction, avec repères ego propres ;
 - attributs inverses copiés avant échange des ports, sans alias avec les originaux ;
 - accès aux embeddings avant le classifieur par un hook, sans modifier le modèle ;
-- même masque pour les messages originaux et inverses d'une transaction.
+- même masque pour les messages originaux et inverses d'une transaction ;
+- en protocole `strict` (`data.temporal`), ports recalculés par `strict_ports` : même
+  définition (rang de première apparition du voisin), mais les voisins apparus dans la
+  même minute partagent un port et aucune transaction postérieure n'intervient. Le tri
+  instable d'`add_ports()` ordonne ces égalités arbitrairement, et cet ordre change quand
+  des transactions sont ajoutées ensuite. En protocole rétrospectif, `add_ports()` reste
+  utilisé tel quel.
 
 L'adaptation PGExplainer réutilise l'implémentation de PyTorch Geometric **2.6.1**
 (MLP, relaxation Concrete, température, perte et régularisations). Sa boucle est
