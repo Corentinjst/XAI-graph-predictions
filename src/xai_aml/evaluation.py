@@ -3,7 +3,11 @@
 import numpy as np
 import networkx as nx
 import torch
-from sklearn.metrics import average_precision_score, precision_score, recall_score, f1_score
+from sklearn.metrics import (average_precision_score, f1_score, precision_recall_curve,
+                             precision_score, recall_score)
+
+# Motifs « locaux » : une étoile autour d'un compte ; les autres s'étendent sur plusieurs sauts.
+LOCAL_PATTERNS = ("FAN-IN", "FAN-OUT")
 
 
 def prediction_metrics(labels, probabilities):
@@ -20,6 +24,61 @@ def prediction_metrics(labels, probabilities):
         "recall_at_0.5": float(recall_score(labels, predicted, zero_division=0)),
         "f1_at_0.5": float(f1_score(labels, predicted, zero_division=0)),
     }
+
+
+def choose_threshold(labels, scores):
+    """Seuil qui maximise le F1 de la classe illicite ; à choisir sur la validation."""
+    precision, recall, thresholds = precision_recall_curve(labels, scores)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f1 = np.where(precision + recall > 0, 2 * precision * recall / (precision + recall), 0)
+    # Le dernier point de la courbe (rappel nul) n'a pas de seuil associé. À F1 égal, le
+    # seuil le plus haut est retenu : il produit le moins d'alertes.
+    f1 = f1[:-1]
+    return float(thresholds[len(f1) - 1 - int(np.argmax(f1[::-1]))])
+
+
+def classification_at(labels, scores, threshold):
+    labels, predicted = np.asarray(labels), np.asarray(scores) >= threshold
+    return {
+        "threshold": float(threshold), "alerts": int(predicted.sum()),
+        "precision": float(precision_score(labels, predicted, zero_division=0)),
+        "recall": float(recall_score(labels, predicted, zero_division=0)),
+        "f1": float(f1_score(labels, predicted, zero_division=0)),
+    }
+
+
+def recall_at_precision(labels, scores, level):
+    """Rappel maximal parmi les seuils dont la précision atteint `level` (0 sinon)."""
+    precision, recall, _ = precision_recall_curve(labels, scores)
+    reachable = recall[precision >= level]
+    return float(reachable.max()) if len(reachable) else 0.0
+
+
+def pattern_breakdown(labels, scores, threshold, pattern_types):
+    """Rappel au seuil et AP par type de motif et par groupe de motifs.
+
+    `pattern_types` donne le type de chaque positif (`None` hors motif) ; il est ignoré
+    pour les négatifs. L'AP d'un groupe oppose ses positifs à tous les négatifs.
+    """
+    labels, scores = np.asarray(labels), np.asarray(scores)
+    types = np.array([t if t is not None else "hors motif" for t in pattern_types], dtype=object)
+    positive, negative = labels == 1, labels == 0
+    groups = {"tous": positive, "locaux": positive & np.isin(types, LOCAL_PATTERNS),
+              "longs": positive & ~np.isin(types, [*LOCAL_PATTERNS, "hors motif"]),
+              "hors motif": positive & (types == "hors motif")}
+    for name in sorted(set(types[positive]) - {"hors motif"}):
+        groups[name] = positive & (types == name)
+    out = {}
+    for name, members in groups.items():
+        if not members.any():
+            continue
+        keep = members | negative
+        out[name] = {
+            "positive": int(members.sum()),
+            "recall": float((scores[members] >= threshold).mean()),
+            "average_precision": float(average_precision_score(labels[keep], scores[keep])),
+        }
+    return out
 
 
 def explanation_metrics(p_original, p_keep, p_remove, p_empty, original_class):

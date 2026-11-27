@@ -1,0 +1,61 @@
+# Itération 3 : comparer les modèles de prédiction sur la fenêtre retenue (données de
+# l'itération 2, protocole strict). Seuls les modèles changent ; M2 garde la
+# configuration du prototype.
+seed: 42
+seeds: [42, 43, 44]
+data:
+  source: data/raw/HI-Small_Trans.csv
+  start: "2022-09-03 00:00:00"
+  train_end: "2022-09-04 04:48:00"
+  validation_end: "2022-09-04 14:24:00"
+  end: "2022-09-05 00:00:00"
+  processed: data/processed/iter2
+  patterns: data/raw/HI-Small_Patterns.txt
+  temporal: strict
+model:
+  hidden_dim: 32
+  layers: 2
+  edge_updates: true
+  reverse_mp: true
+  ego: true
+  ports: true
+training:
+  device: cpu
+  threads: 2
+  epochs: 20
+  batch_size: 64
+  learning_rate: 0.003
+  max_train_negatives: 1024
+  max_context_edges: 1000
+explanation:
+  epochs: 15
+  learning_rate: 0.003
+  training_cases: 64
+  validation_cases: 16
+  test_cases: 8
+  top_k: 5
+  edge_size: 0.005
+  edge_entropy: 0.1
+  random_repeats: 10
+output: outputs/iter3
+descriptors:
+  batch_size: 1000
+  # Plafond des comptages de chemins (cycles et chemins amont) par transaction.
+  path_cap: 1000
+rules:
+  # Seuils d'éventail (contreparties distinctes) essayés, choisis par l'AP de validation.
+  counterparty_thresholds: [2, 3, 5, 10]
+gbm:
+  max_iter: 100
+  learning_rate: 0.1
+evaluation:
+  precision_levels: [0.2, 0.5]
+  # Ensemble commun : les cibles dont M2 peut construire le contexte.
+  common_set: m2
+  models:
+    - {name: M0 règles, run: m0}
+    - {name: Régression logistique (attributs), run: m2, column: p_baseline}
+    - {name: M1 attributs, run: m1_attributes}
+    - {name: M1 attributs + graphe, run: m1}
+    - {name: M2 Multi-GIN, run: m2}
+    - {name: M2 cible seule, run: m2, column: score_target_only}
