@@ -146,3 +146,67 @@ contrôle du script.
 - Point de vigilance pour la suite : `train.py` évalue toutes les cibles de
   validation et de test, soit environ 77 000 contextes chacune, contre 16 000 dans
   le prototype.
+
+---
+
+## Les transactions deviennent des nœuds — 27 novembre 2026
+
+**Origine.** Le plan a été relu à la lumière des consignes du sujet 5 et des consignes
+générales. Cinq écarts ont été relevés :
+
+1. Neo4j ne servait qu'au stockage, alors que le sujet demande un Property Graph pensé
+   pour les requêtes (§2).
+2. Le contexte d'une transaction contient des transactions postérieures, ce que le §2
+   demande explicitement d'éviter.
+3. La stabilité sous petite perturbation des données n'était pas prévue dans la
+   première expérimentation (§6).
+4. Les explications par propriétés n'étaient qu'une option, alors que le §4 les cite.
+5. La variation de structure (§7) et l'approche proposée arrivaient en fin de
+   calendrier.
+
+Le plan a été réordonné en conséquence. Cette entrée traite le premier point. Le
+second fera l'objet de la suivante.
+
+**Question.** Comment représenter une transaction pour qu'une explication et un motif
+de blanchiment soient des objets du graphe, et pas seulement des listes
+d'identifiants ?
+
+**Changement.** Seul le stockage change : les données, les attributs, le modèle et
+l'explicateur restent identiques.
+
+- Avant : `(:Account)-[:TRANSACTION]->(:Account)`. Une relation ne pouvant pas en
+  viser une autre, `:Pattern` et `:Explanation` gardaient des listes `tx_ids`.
+- Après, schéma du cadrage :
+
+  ```text
+  (:Account)-[:HELD_AT]->(:Bank)
+  (:Account)-[:SENT]->(:Transaction)-[:TO]->(:Account)
+  (:Transaction)-[:IN_PATTERN {line}]->(:Pattern)
+  (:Explanation)-[:EXPLAINS]->(:Transaction)
+  (:Explanation)-[:INCLUDES {rank, score}]->(:Transaction)
+  ```
+
+- Contraintes d'unicité sur `(dataset_id, id)` pour chaque type de nœud. Index sur
+  `(dataset_id, timestamp)` et `(dataset_id, split)` des transactions.
+- L'export vers PyG reconstruit les banques et les comptes à partir de la structure
+  (`SENT`, `TO`) et non plus de propriétés recopiées. L'aller-retour vérifie donc aussi
+  le graphe.
+
+**Mesures.**
+
+- Les deux fenêtres ont été supprimées puis réimportées. Les exports d'apprentissage
+  sont **identiques au bit près** : transactions, manifestes, encodeur, motifs et
+  tenseurs des trois partitions.
+- Les explications PGExplainer du prototype, régénérées pour les graines 42 et 43,
+  sont identiques à celles de l'entrée précédente, hors temps de calcul.
+- Durée d'import et de vérification de la fenêtre retenue : 70 s, sans changement.
+- Graphe des deux fenêtres : 515 372 nœuds `:Transaction`, 245 392 `:Account`,
+  7 247 `:Bank`, 124 `:Pattern` et 48 `:Explanation`.
+
+**Conclusion.** Le modèle de graphe change sans effet sur les données d'apprentissage.
+Comparer une explication à son motif devient une requête sur le graphe : on suit
+`INCLUDES` et `IN_PATTERN` jusqu'aux mêmes nœuds `:Transaction`.
+
+**Décision.** Ce schéma sert désormais de base aux règles Cypher, aux features et aux
+explications. La projection `(:Account)-[:PAID]->(:Account)` du cadrage, utile aux
+chemins et aux cycles, ne sera ajoutée que si les requêtes de chemins l'exigent.

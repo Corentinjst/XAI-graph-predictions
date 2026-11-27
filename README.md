@@ -74,11 +74,21 @@ uv run --locked ruff check src scripts tests
 Les tests d'intégration nécessitent Neo4j et ne nettoient que leurs propres données
 temporaires. Pour les contrôles indépendants de la base : `uv run --locked pytest -m "not integration"`.
 
-## Lire les explications dans Neo4j
+## Lire le graphe et les explications dans Neo4j
+
+Schéma du Property Graph (détaillé dans `src/xai_aml/neo4j_store.py`) :
+
+```text
+(:Account)-[:HELD_AT]->(:Bank)
+(:Account)-[:SENT]->(:Transaction)-[:TO]->(:Account)
+(:Transaction)-[:IN_PATTERN {line}]->(:Pattern)            vérité terrain IBM
+(:Explanation)-[:EXPLAINS]->(:Transaction)                  transaction expliquée
+(:Explanation)-[:INCLUDES {rank, score}]->(:Transaction)    transactions retenues
+```
 
 ```cypher
-MATCH (e:Explanation)
-RETURN e.id, e.target_tx_id, e.selected_tx_ids, e.metrics_json
+MATCH (e:Explanation)-[:EXPLAINS]->(target:Transaction)
+RETURN e.id, target.tx_id, COUNT { (e)-[:INCLUDES]->() } AS taille, e.metrics_json
 LIMIT 10;
 ```
 
@@ -86,11 +96,18 @@ Pour visualiser une explication précise, remplacer l'identifiant ci-dessous par
 d'un résultat :
 
 ```cypher
-MATCH (e:Explanation {id: 'IDENTIFIANT_EXPLICATION'})
-MATCH (u:Account)-[t:TRANSACTION]->(v:Account)
-WHERE t.dataset_id = e.dataset_id
-  AND (t.tx_id = e.target_tx_id OR t.tx_id IN e.selected_tx_ids)
-RETURN u, t, v;
+MATCH (e:Explanation {id: 'IDENTIFIANT_EXPLICATION'})-[:EXPLAINS|INCLUDES]->(t:Transaction)
+MATCH (u:Account)-[s:SENT]->(t)-[r:TO]->(v:Account)
+RETURN e, t, u, s, r, v;
+```
+
+Pour visualiser un motif de blanchiment et ses transactions :
+
+```cypher
+MATCH (p:Pattern {type: 'CYCLE'})<-[:IN_PATTERN]-(t:Transaction)
+WITH p LIMIT 1
+MATCH (p)<-[i:IN_PATTERN]-(t:Transaction), (u:Account)-[s:SENT]->(t)-[r:TO]->(v:Account)
+RETURN p, i, t, u, s, r, v;
 ```
 
 ## Périmètre et suite

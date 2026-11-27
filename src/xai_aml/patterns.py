@@ -108,10 +108,11 @@ def pattern_records(matches, lines, attempts, dataset_id, patterns_sha256):
     records = []
     for attempt, part in matches.groupby("attempt"):
         info = attempts.loc[attempts.attempt == attempt].iloc[0]
+        part = part.sort_values("line")
         records.append({
             "id": f"{patterns_sha256[:16]}:{attempt}", "dataset_id": dataset_id,
             "attempt": int(attempt), "type": info.pattern_type, "detail": info.pattern_detail,
-            "tx_ids": part.sort_values("line").tx_id.tolist(),
+            "tx_ids": part.tx_id.tolist(), "lines": part.line.astype(int).tolist(),
             "lines_total": int(totals[attempt]), "lines_matched": len(part),
             "complete": len(part) == int(totals[attempt]),
         })
