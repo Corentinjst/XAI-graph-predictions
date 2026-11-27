@@ -1,13 +1,31 @@
 """Étape 1 : CSV IBM → Neo4j → export PyG vérifié."""
 
 import argparse
+import json
+import time
 
 import pandas as pd
 import torch
 
-from xai_aml.common import ROOT, load_config, write_json
-from xai_aml.data import build_graphs, read_subset
+from xai_aml.common import ROOT, file_sha256, load_config, write_json
+from xai_aml.data import build_graphs, read_subset, window_boundaries
 from xai_aml.neo4j_store import Neo4jStore
+from xai_aml.patterns import match_patterns, pattern_records, pattern_summary, read_patterns
+
+
+def prepare_patterns(config, frame, manifest):
+    """Rattacher la vérité terrain à la fenêtre ; elle reste séparée des attributs."""
+    path = ROOT / config["data"]["patterns"]
+    sha256 = file_sha256(path)
+    lines, attempts = read_patterns(path)
+    boundaries = window_boundaries(config["data"])
+    matches, report = match_patterns(lines, frame, boundaries[0], boundaries[-1])
+    report = {"source_sha256": sha256, **report,
+              "splits": pattern_summary(frame, matches, attempts)}
+    records = pattern_records(matches, lines, attempts, manifest["dataset_id"], sha256)
+    report["attempts_in_window"] = len(records)
+    report["attempts_complete"] = sum(r["complete"] for r in records)
+    return matches.merge(attempts, on="attempt"), records, report
 
 
 def main():
@@ -21,6 +39,11 @@ def main():
         stats = manifest["splits"].get(split, {})
         if not 0 < stats.get("positive", 0) < stats.get("transactions", 0):
             raise ValueError(f"La partition {split} doit contenir les deux classes.")
+    patterns = None
+    if config["data"].get("patterns"):
+        patterns = prepare_patterns(config, frame, manifest)
+        print(json.dumps({k: v for k, v in patterns[2].items() if k != "splits"}), flush=True)
+    started = time.perf_counter()
     with Neo4jStore() as store:
         store.import_transactions(frame, manifest)
         restored = store.fetch_transactions(manifest["dataset_id"])
@@ -31,10 +54,21 @@ def main():
             restored, store.fetch_transactions(manifest["dataset_id"]), check_dtype=False,
             check_exact=True,
         )
-    print("Aller-retour Neo4j et réimport vérifiés.", flush=True)
-    graphs, encoder = build_graphs(restored)
+        if patterns is not None:
+            store.import_patterns(patterns[1])
+            store.import_patterns(patterns[1])
+            stored = store.fetch_patterns(manifest["dataset_id"])
+            if len(stored) != len(patterns[1]):
+                raise AssertionError("Le nombre de motifs dans Neo4j diffère de l'import.")
+    seconds = time.perf_counter() - started
+    print(f"Aller-retour Neo4j et réimport vérifiés ({seconds:.0f} s).", flush=True)
     folder = ROOT / config["data"]["processed"]
     folder.mkdir(parents=True, exist_ok=True)
+    if patterns is not None:
+        # Fichier séparé : la vérité terrain n'entre jamais dans les graphes d'apprentissage.
+        patterns[0].to_parquet(folder / "patterns.parquet", index=False)
+        write_json(folder / "patterns.json", patterns[2])
+    graphs, encoder = build_graphs(restored)
     restored.to_parquet(folder / "transactions.parquet", index=False)
     for split, graph in graphs.items():
         torch.save(graph, folder / f"{split}.pt")

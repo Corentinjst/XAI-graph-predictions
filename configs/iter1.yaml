@@ -1,0 +1,38 @@
+# Fenêtre choisie par l'étude des fenêtres (outputs/window_study) : week-end du 3 au
+# 5 septembre, découpage 60 / 20 / 20. Seules les données changent par rapport au
+# prototype ; modèle, entraînement et explicateur sont inchangés.
+seed: 42
+data:
+  source: data/raw/HI-Small_Trans.csv
+  start: "2022-09-03 00:00:00"
+  train_end: "2022-09-04 04:48:00"
+  validation_end: "2022-09-04 14:24:00"
+  end: "2022-09-05 00:00:00"
+  processed: data/processed/iter1
+  patterns: data/raw/HI-Small_Patterns.txt
+model:
+  hidden_dim: 32
+  layers: 2
+  edge_updates: true
+  reverse_mp: true
+  ego: true
+  ports: true
+training:
+  device: cpu
+  threads: 2
+  epochs: 20
+  batch_size: 64
+  learning_rate: 0.003
+  max_train_negatives: 1024
+  max_context_edges: 1000
+explanation:
+  epochs: 15
+  learning_rate: 0.003
+  training_cases: 64
+  validation_cases: 16
+  test_cases: 8
+  top_k: 5
+  edge_size: 0.005
+  edge_entropy: 0.1
+  random_repeats: 10
+output: outputs/iter1

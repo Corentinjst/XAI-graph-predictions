@@ -23,50 +23,79 @@ CANONICAL = [
 ]
 
 
-def read_subset(config):
-    """Lire toute la source : le CSV IBM n'est pas strictement trié par date."""
-    cfg = config["data"]
-    path = ROOT / cfg["source"]
-    digest = file_sha256(path)
+def window_boundaries(cfg):
     boundaries = [pd.Timestamp(cfg[k]) for k in ("start", "train_end", "validation_end", "end")]
     if not all(a < b for a, b in zip(boundaries, boundaries[1:])):
         raise ValueError("Les bornes temporelles doivent être strictement croissantes.")
-    parts, offset = [], 0
-    for chunk in pd.read_csv(path, dtype=str, chunksize=250_000):
-        if list(chunk.columns) != COLUMNS:
-            raise ValueError("Schéma CSV IBM inattendu.")
-        times = pd.to_datetime(chunk["Timestamp"], format="%Y/%m/%d %H:%M", errors="raise")
-        chunk["source_row"] = np.arange(offset, offset + len(chunk))
-        offset += len(chunk)
-        keep = (times >= boundaries[0]) & (times < boundaries[-1])
-        selected = chunk.loc[keep].copy()
-        selected["timestamp"] = times[keep].astype("int64") // 1_000_000_000
-        parts.append(selected)
-    raw = pd.concat(parts, ignore_index=True)
-    if raw.empty:
-        raise ValueError("La fenêtre sélectionnée est vide.")
-    df = pd.DataFrame({
-        "source_row": raw.source_row.astype("int64"),
+    return boundaries
+
+
+def parse_timestamps(values):
+    """Horodatage IBM (minute) → secondes Unix, identique pour le CSV et les motifs."""
+    times = pd.to_datetime(values, format="%Y/%m/%d %H:%M", errors="raise")
+    return times, times.astype("int64") // 1_000_000_000
+
+
+def canonical_frame(raw):
+    """Colonnes IBM brutes (chaînes) → colonnes canoniques typées, sans identifiants."""
+    return pd.DataFrame({
         "from_bank": raw["From Bank"], "from_account": raw["Account"],
         "to_bank": raw["To Bank"], "to_account": raw["Account.1"],
-        "timestamp": raw.timestamp.astype("int64"),
+        "timestamp": parse_timestamps(raw["Timestamp"])[1].astype("int64"),
         "amount_received": pd.to_numeric(raw["Amount Received"], errors="raise"),
         "amount_paid": pd.to_numeric(raw["Amount Paid"], errors="raise"),
         "receiving_currency": raw["Receiving Currency"],
         "payment_currency": raw["Payment Currency"], "payment_format": raw["Payment Format"],
         "label": pd.to_numeric(raw["Is Laundering"], errors="raise").astype("int64"),
     })
+
+
+def read_window(path, start, end, digest):
+    """Lire toute la source : le CSV IBM n'est pas strictement trié par date."""
+    parts, offset = [], 0
+    for chunk in pd.read_csv(path, dtype=str, chunksize=250_000):
+        if list(chunk.columns) != COLUMNS:
+            raise ValueError("Schéma CSV IBM inattendu.")
+        times, _ = parse_timestamps(chunk["Timestamp"])
+        chunk["source_row"] = np.arange(offset, offset + len(chunk))
+        offset += len(chunk)
+        parts.append(chunk.loc[(times >= start) & (times < end)])
+    raw = pd.concat(parts, ignore_index=True)
+    if raw.empty:
+        raise ValueError("La fenêtre sélectionnée est vide.")
+    df = canonical_frame(raw)
+    df.insert(0, "source_row", raw.source_row.astype("int64"))
     df["tx_id"] = digest[:16] + ":" + df.source_row.astype(str)
     df["source"] = df.from_bank + ":" + df.from_account
     df["target"] = df.to_bank + ":" + df.to_account
+    df["split"] = ""
+    df = df[CANONICAL].sort_values(["timestamp", "source_row"]).reset_index(drop=True)
+    return df, offset
+
+
+def assign_splits(df, boundaries):
+    df = df.copy()
     df["split"] = np.select(
         [df.timestamp < int(boundaries[1].timestamp()),
          df.timestamp < int(boundaries[2].timestamp())],
         ["train", "validation"], default="test",
     )
-    df = df[CANONICAL].sort_values(["timestamp", "source_row"]).reset_index(drop=True)
+    return df
+
+
+def read_subset(config):
+    cfg = config["data"]
+    path = ROOT / cfg["source"]
+    digest = file_sha256(path)
+    boundaries = window_boundaries(cfg)
+    df, offset = read_window(path, boundaries[0], boundaries[-1], digest)
+    df = assign_splits(df, boundaries)
     validate_frame(df)
-    identity = {"source_sha256": digest, "window": cfg, "schema_version": 1}
+    # L'identité ne dépend que de la source et de la fenêtre : ajouter les motifs
+    # (vérité terrain, stockée à part) ne change pas le dataset_id.
+    window = {k: cfg[k] for k in ("source", "start", "train_end", "validation_end", "end",
+                                  "processed")}
+    identity = {"source_sha256": digest, "window": window, "schema_version": 1}
     dataset_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     manifest = {**identity, "dataset_id": dataset_id, "source_rows": offset,
                 "selected_rows": len(df), "splits": split_summary(df),
@@ -168,17 +197,27 @@ class ContextIndex:
             if u != v:
                 self.incident[v].append(i)
 
-    def context(self, target_index):
+    def edge_ids(self, target_index):
+        """Arêtes du contexte exact, ou None au-delà du plafond (sans tronquer)."""
         vertices = set(self.pairs[target_index].tolist())
         frontier = set(vertices)
         for _ in range(self.hops):
             candidates = {i for u in frontier for i in self.incident[u]}
+            # Chaque arête candidate appartient au contexte final : arrêt anticipé exact.
+            if len(candidates) > self.max_edges:
+                return None, vertices
             discovered = {int(v) for i in candidates for v in self.pairs[i]}
             frontier = discovered - vertices
             vertices.update(discovered)
         edges = sorted({i for u in vertices for i in self.incident[u]
                         if all(int(v) in vertices for v in self.pairs[i])})
         if len(edges) > self.max_edges:
+            return None, vertices
+        return edges, vertices
+
+    def context(self, target_index):
+        edges, vertices = self.edge_ids(target_index)
+        if edges is None:
             return None
         nodes = sorted(vertices)
         mapping = {node: i for i, node in enumerate(nodes)}

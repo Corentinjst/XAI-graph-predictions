@@ -63,14 +63,38 @@ class Neo4jStore:
         """, dataset=dataset_id)
         return pd.DataFrame([r["row"] for r in rows])[CANONICAL]
 
-    def save_explanation(self, record):
-        ids = [record["target_tx_id"]] + record["selected_tx_ids"]
+    def import_patterns(self, records):
+        """Vérité terrain : un nœud par tentative, relié aux transactions par tx_ids."""
+        self.query("CREATE CONSTRAINT aml_pattern IF NOT EXISTS "
+                   "FOR (p:Pattern) REQUIRE (p.dataset_id, p.id) IS UNIQUE")
+        datasets = {r["dataset_id"] for r in records}
+        if len(datasets) > 1:
+            raise ValueError("Les motifs importés doivent provenir d'un seul dataset.")
+        for dataset_id in datasets:
+            self._check_transactions(dataset_id, [t for r in records for t in r["tx_ids"]],
+                                     "Un motif")
+        self.query("""
+            UNWIND $records AS record
+            MERGE (p:Pattern {dataset_id: record.dataset_id, id: record.id})
+              SET p += record
+        """, records=records)
+
+    def fetch_patterns(self, dataset_id):
+        rows = self.query("MATCH (p:Pattern {dataset_id: $dataset}) "
+                          "RETURN properties(p) AS row ORDER BY p.attempt", dataset=dataset_id)
+        return [r["row"] for r in rows]
+
+    def _check_transactions(self, dataset_id, tx_ids, owner):
         count = self.query("""
             MATCH ()-[t:TRANSACTION {dataset_id: $dataset}]->()
             WHERE t.tx_id IN $ids RETURN count(DISTINCT t.tx_id) AS n
-        """, dataset=record["dataset_id"], ids=ids)[0]["n"]
-        if count != len(set(ids)):
-            raise ValueError("L'explication référence une transaction absente de Neo4j.")
+        """, dataset=dataset_id, ids=tx_ids)[0]["n"]
+        if count != len(set(tx_ids)):
+            raise ValueError(f"{owner} référence une transaction absente de Neo4j.")
+
+    def save_explanation(self, record):
+        ids = [record["target_tx_id"]] + record["selected_tx_ids"]
+        self._check_transactions(record["dataset_id"], ids, "L'explication")
         properties = {k: v for k, v in record.items() if k != "metrics"}
         properties["metrics_json"] = json.dumps(record["metrics"], allow_nan=False)
         self.query("MERGE (e:Explanation {id: $id}) SET e += $properties",

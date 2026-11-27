@@ -24,8 +24,17 @@ def test_neo4j_roundtrip_idempotency_and_provenance(transactions):
             })
             assert store.query("MATCH (e:Explanation {dataset_id: $id}) RETURN count(e) AS n",
                                id=dataset_id)[0]["n"] == 1
+            pattern = {"id": "p:0", "dataset_id": dataset_id, "attempt": 0, "type": "FAN-OUT",
+                       "detail": "", "tx_ids": ["fixture:1", "fixture:3"], "lines_total": 2,
+                       "lines_matched": 2, "complete": True}
+            store.import_patterns([pattern])
+            store.import_patterns([pattern])
+            assert store.fetch_patterns(dataset_id) == [pattern]
+            with pytest.raises(ValueError, match="absente"):
+                store.import_patterns([{**pattern, "id": "p:1", "tx_ids": ["missing"]}])
         finally:
             # Nettoyage limité à l'identifiant aléatoire créé par CE test.
             store.query("MATCH (a:Account {dataset_id: $id}) DETACH DELETE a", id=dataset_id)
             store.query("MATCH (e:Explanation {dataset_id: $id}) DELETE e", id=dataset_id)
+            store.query("MATCH (p:Pattern {dataset_id: $id}) DELETE p", id=dataset_id)
             store.query("MATCH (d:Dataset {id: $id}) DELETE d", id=dataset_id)
