@@ -149,6 +149,18 @@ def validate_frame(df):
         raise ValueError("Montants invalides.")
 
 
+def training_selection(labels, max_negatives, rng):
+    """Tous les positifs de train et des négatifs tirés : échantillon commun aux modèles.
+
+    Le sous-échantillonnage ne concerne que l'apprentissage ; `rng` est celui de l'appelant,
+    pour que la suite de ses tirages reste inchangée.
+    """
+    labels = np.asarray(labels)
+    positive, negative = np.flatnonzero(labels == 1), np.flatnonzero(labels == 0)
+    negative = rng.choice(negative, min(len(negative), max_negatives), replace=False)
+    return np.sort(np.concatenate([positive, negative]))
+
+
 def split_summary(df):
     return {name: {"transactions": len(part), "positive": int(part.label.sum())}
             for name, part in df.groupby("split", sort=False)}

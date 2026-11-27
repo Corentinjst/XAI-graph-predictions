@@ -12,32 +12,37 @@ import torch_geometric
 from sklearn.linear_model import LogisticRegression
 
 from xai_aml.common import ROOT, load_config, seed_everything, state_fingerprint, write_json
-from xai_aml.data import ContextIndex, check_temporal, collate_contexts
+from xai_aml.data import ContextIndex, check_temporal, collate_contexts, training_selection
 from xai_aml.evaluation import prediction_metrics
 from xai_aml.model import MultiGIN
 
 
-def build_examples(graph, indices, config, temporal):
-    context_index = ContextIndex(graph, config["model"]["layers"],
-                                 config["training"]["max_context_edges"], temporal)
-    examples, accepted, excluded = [], [], []
-    for index in indices:
-        context = context_index.context(int(index))
-        if context is None:
-            excluded.append(int(index))
-        else:
-            examples.append(context)
-            accepted.append(int(index))
-    return examples, accepted, excluded
+def admissible(index, indices):
+    """Cibles dont le contexte exact tient sous le plafond ; les autres sont comptées."""
+    accepted, excluded = [], []
+    for i in indices:
+        (accepted if index.edge_ids(int(i))[0] is not None else excluded).append(int(i))
+    return accepted, excluded
 
 
-def predict(model, examples, batch_size, device):
+def predict(model, index, indices, batch_size, device, target_only=False):
+    """Contextes reconstruits par lots : seuls les indices restent en mémoire.
+
+    `target_only` masque tous les messages du contexte sauf ceux de la cible : même
+    modèle, même lot, pour mesurer ce que le contexte apporte à la prédiction.
+    """
     model.eval()
     probabilities = []
     with torch.no_grad():
-        for start in range(0, len(examples), batch_size):
-            batch, targets = collate_contexts(examples[start:start + batch_size])
-            logits = model(batch.to(device))[targets.to(device)]
+        for start in range(0, len(indices), batch_size):
+            contexts = [index.context(i) for i in indices[start:start + batch_size]]
+            batch, targets = collate_contexts(contexts)
+            batch, targets = batch.to(device), targets.to(device)
+            mask = None
+            if target_only:
+                mask = torch.zeros(batch.num_edges, device=device)
+                mask[targets] = 1
+            logits = model(batch, mask)[targets]
             probabilities.extend(logits.softmax(-1)[:, 1].cpu().tolist())
     return np.array(probabilities)
 
@@ -45,37 +50,42 @@ def predict(model, examples, batch_size, device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/prototype.yaml")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="Graine ; les sorties vont alors dans <output>/m2/seed<N>")
     args = parser.parse_args()
     config = load_config(args.config)
+    out = ROOT / config["output"]
+    if args.seed is not None:
+        config["seed"] = args.seed
+        out = out / "m2" / f"seed{args.seed}"
     cfg = config["training"]
     seed_everything(config["seed"], cfg["threads"])
     device = torch.device(cfg["device"])
     folder = ROOT / config["data"]["processed"]
-    out = ROOT / config["output"]
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((folder / "manifest.json").read_text())
     temporal = check_temporal(manifest, config)
     graphs = {split: torch.load(folder / f"{split}.pt", weights_only=False)
               for split in ("train", "validation", "test")}
-    # Sous-échantillonner les négatifs UNIQUEMENT pour l'entraînement pédagogique.
+    # Sous-échantillonner les négatifs UNIQUEMENT pour l'entraînement.
     graph = graphs["train"]
-    positive = torch.where(graph.y == 1)[0].numpy()
-    negative = torch.where(graph.y == 0)[0].numpy()
     rng = np.random.default_rng(config["seed"])
-    negative = rng.choice(negative, min(len(negative), cfg["max_train_negatives"]), replace=False)
-    selection = {"train": np.sort(np.concatenate([positive, negative])),
+    selection = {"train": training_selection(graph.y.numpy(), cfg["max_train_negatives"], rng),
                  "validation": graphs["validation"].target_indices.numpy(),
                  "test": graphs["test"].target_indices.numpy()}
-    examples, indices, coverage = {}, {}, {}
+    indexes = {split: ContextIndex(graphs[split], config["model"]["layers"],
+                                   cfg["max_context_edges"], temporal) for split in graphs}
+    indices, coverage = {}, {}
     for split in graphs:
-        examples[split], indices[split], excluded = build_examples(
-            graphs[split], selection[split], config, temporal)
+        indices[split], excluded = admissible(indexes[split], selection[split])
         coverage[split] = {
             "requested": len(selection[split]), "evaluated": len(indices[split]),
             "excluded_large_context": len(excluded),
             "excluded_positive": int(graphs[split].y[excluded].sum()),
         }
         print(f"Contextes {split}: {coverage[split]}", flush=True)
+    # Seuls les contextes d'apprentissage restent en mémoire.
+    train_examples = [indexes["train"].context(i) for i in indices["train"]]
     labels = {s: graphs[s].y[indices[s]].numpy() for s in graphs}
     if any(len(np.unique(y)) < 2 for y in labels.values()):
         raise ValueError("Une partition admissible a perdu une classe ; élargir le contexte/fenêtre.")
@@ -88,10 +98,10 @@ def main():
     history = []
     for epoch in range(cfg["epochs"]):
         model.train()
-        order = rng.permutation(len(examples["train"]))
+        order = rng.permutation(len(train_examples))
         losses = []
         for start in range(0, len(order), cfg["batch_size"]):
-            batch_examples = [examples["train"][i] for i in order[start:start + cfg["batch_size"]]]
+            batch_examples = [train_examples[i] for i in order[start:start + cfg["batch_size"]]]
             batch, targets = collate_contexts(batch_examples)
             batch, targets = batch.to(device), targets.to(device)
             optimizer.zero_grad()
@@ -100,7 +110,8 @@ def main():
             loss.backward()
             optimizer.step()
             losses.append(float(loss.detach()))
-        probs = predict(model, examples["validation"], cfg["batch_size"], device)
+        probs = predict(model, indexes["validation"], indices["validation"], cfg["batch_size"],
+                        device)
         metrics = prediction_metrics(labels["validation"], probs)
         score = metrics["average_precision"]
         history.append({"epoch": epoch + 1, "loss": float(np.mean(losses)), "validation": metrics})
@@ -123,16 +134,21 @@ def main():
                               "négatifs sous-échantillonnés en train; scores non calibrés",
                               "contextes supérieurs au plafond exclus et comptabilisés"]}
     for split in ("validation", "test"):
-        probabilities = predict(model, examples[split], cfg["batch_size"], device)
+        probabilities = predict(model, indexes[split], indices[split], cfg["batch_size"], device)
+        target_only = predict(model, indexes[split], indices[split], cfg["batch_size"], device,
+                              target_only=True)
         reference = baseline.predict_proba(graphs[split].edge_attr[indices[split]][:, feature_columns])[:, 1]
         report["metrics"][split] = {
             "multi_gin": prediction_metrics(labels[split], probabilities),
             "logistic_regression": prediction_metrics(labels[split], reference),
+            "multi_gin_target_only": prediction_metrics(labels[split], target_only),
         }
         pd.DataFrame({"edge_index": indices[split],
                       "tx_id": [graphs[split].tx_ids[i] for i in indices[split]],
                       "label": labels[split], "p_illicit": probabilities,
-                      "p_baseline": reference}).to_csv(out / f"{split}_predictions.csv", index=False)
+                      "p_baseline": reference, "score": probabilities,
+                      "score_target_only": target_only}).to_csv(out / f"{split}_predictions.csv",
+                                                                index=False)
     checkpoint = {"state_dict": best_state, "model_config": config["model"],
                   "edge_dim": graph.edge_attr.shape[1], "dataset_id": manifest["dataset_id"],
                   "config": config, "train_indices": indices["train"],
@@ -142,8 +158,8 @@ def main():
     # Vérification de la sauvegarde sur une vraie prédiction, pas seulement sur les poids.
     restored = copy.deepcopy(model)
     restored.load_state_dict(torch.load(out / "model.pt", weights_only=False)["state_dict"])
-    a = predict(model, examples["test"][:8], 8, device)
-    b = predict(restored, examples["test"][:8], 8, device)
+    a = predict(model, indexes["test"], indices["test"][:8], 8, device)
+    b = predict(restored, indexes["test"], indices["test"][:8], 8, device)
     np.testing.assert_allclose(a, b, rtol=0, atol=1e-7)
     print(json.dumps(report["metrics"], indent=2), flush=True)
     print("Modèle sauvegardé et rechargement vérifié.")
