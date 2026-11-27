@@ -330,3 +330,100 @@ contextes ni dans les ports, et l'effet est mesuré.
   la cible et présente dans son contexte**.
 - Neo4j contient désormais quatre datasets : prototype et itération 1 en rétrospectif,
   prototype et itération 2 en strict.
+
+---
+
+## Décrire le voisinage local — 27 novembre 2026
+
+**Question.** Le voisinage local d'une transaction, tel qu'il est connu au moment de la
+prédiction, diffère-t-il selon la classe et le motif ? Neo4j peut-il le calculer à un coût
+raisonnable ?
+
+**Changement.** Aucune modification des données ni du modèle : ajout de mesures.
+
+- `src/xai_aml/descriptors.py` calcule en Cypher, sur les transactions d'une minute
+  strictement antérieure à la cible u→v, onze descripteurs répartis en trois familles de
+  requêtes :
+  - **degrés** : degrés entrant et sortant des deux comptes, contreparties distinctes,
+    virements parallèles u→v ;
+  - **cycles** : chemins v→…→u de 1 à 3 transactions qui ferment un cycle de longueur 2 à 4
+    avec la cible ;
+  - **chemins amont** : chemins w→y→u de 2 transactions.
+- Les chemins respectent l'ordre du temps et sont écrits avec un *quantified path pattern*.
+  Leurs comptages sont plafonnés à 1 000.
+- La taille du contexte est celle du modèle (`ContextIndex`, protocole strict).
+- Échantillon : tous les positifs et 300 négatifs tirés par partition, soit 1 698
+  transactions dont 798 positifs.
+- Contrôles :
+  - les degrés Cypher sont recalculés en pandas sur tout l'échantillon, et les deux calculs
+    sont identiques ;
+  - un test d'intégration vérifie chaque descripteur sur un petit graphe écrit à la main
+    (cycle ordonné, virement parallèle, transactions de la même minute et postérieures) ;
+  - deux exécutions donnent le même résultat.
+
+```bash
+uv run --locked python scripts/descriptors.py --config configs/iter2.yaml
+```
+
+**Mesures** (`outputs/iter2/descriptors.md`, valeurs médianes sauf les parts) :
+
+| Groupe | n | Degré sortant émetteur | Degré entrant destinataire | Contreparties émetteur / destinataire | Parallèle ≥ 1 | Cycle ≥ 1 | Chemin amont ≥ 1 | Contexte |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Négatifs | 900 | 4 | 2 | 1 / 1 | 81 % | 3 % | 15 % | 8 |
+| Positifs hors motif | 347 | 0 | 1 | 0 / 1 | 15 % | 1 % | 3 % | 2 |
+| FAN-OUT | 67 | 3 | 0 | 3 / 0 | 4 % | 4 % | 48 % | 10 |
+| FAN-IN | 46 | 0 | 4 | 0 / 2 | 9 % | 9 % | 17 % | 13 |
+| CYCLE | 45 | 0 | 0 | 0 / 0 | 7 % | 7 % | 51 % | 4 |
+| GATHER-SCATTER | 83 | 0 | 2 | 0 / 2 | 5 % | 13 % | 24 % | 11 |
+| SCATTER-GATHER | 83 | 2 | 0 | 2 / 0 | 2 % | 2 % | 47 % | 13 |
+| STACK | 67 | 0 | 0 | 0 / 0 | 6 % | 4 % | 19 % | 4 |
+| BIPARTITE | 43 | 0 | 0 | 0 / 0 | 2 % | 2 % | 5 % | 4 |
+| RANDOM | 17 | 0 | 0 | 0 / 0 | 6 % | 18 % | 35 % | 6 |
+
+Aucun comptage de chemins n'atteint le plafond. 23 % des positifs, contre 7 % des négatifs,
+n'ont aucun historique : aucun des deux comptes n'a émis ni reçu de transaction avant eux.
+
+**Coût** :
+
+- Temps cumulé pour 1 698 transactions, par lots de 200 :
+  - degrés : 1,32 s (0,8 ms par transaction) ;
+  - cycles : 0,27 s ;
+  - chemins amont : 0,14 s.
+- `PROFILE` sur la transaction dont les comptes sont les plus connectés : 684 accès à la
+  base pour les degrés, **15 551 pour les cycles**, 950 pour les chemins amont, chaque
+  requête en 31 ms au plus.
+- `PROFILE` sur un cas médian : 100, 72 et 18 accès.
+- Le coût des chemins croît avec le degré des comptes traversés.
+
+**Conclusion.**
+
+- **Le trafic licite est répétitif, le blanchiment crée des relations nouvelles.**
+  - 81 % des négatifs ont déjà payé le même destinataire, contre 2 à 9 % des transactions
+    de motif.
+  - Ce signal dépend de la fenêtre : sans historique avant le 3 septembre, une relation
+    ancienne peut paraître nouvelle.
+- **Le voisinage causal reflète la forme du motif.**
+  - L'émetteur d'un FAN-OUT a déjà envoyé les branches précédentes (médiane 3).
+  - Le destinataire d'un FAN-IN a déjà reçu les précédentes (médiane 4).
+  - Les motifs en couches (FAN-OUT, CYCLE, SCATTER-GATHER) ont environ une fois sur deux
+    un chemin amont, contre 15 % des négatifs.
+- **Un cycle est presque invisible au moment de la prédiction.** Seule la transaction qui
+  le ferme le voit, et les motifs sont tronqués par la fenêtre : 7 % des transactions CYCLE
+  ferment un cycle visible, contre 3 % des négatifs. Une règle M0 fondée sur les cycles
+  aura donc un rappel faible. Les cycles restent utiles pour expliquer *a posteriori* la
+  transaction qui les ferme.
+- Les contextes de CYCLE, STACK et BIPARTITE sont petits (médiane 4) : leurs explications
+  par sous-graphe disposeront de peu de candidats.
+- Neo4j calcule ces descripteurs à moins d'une milliseconde par transaction et par famille.
+  Les étendre aux quelque 155 000 cibles de M1 prendrait environ 3 minutes.
+
+**Décisions.**
+
+- Les descripteurs serviront de variables de ventilation pour les résultats d'explication
+  (itération 4) et de règle de guidage (itération 6). Hypothèse à tester : la stratégie
+  d'explication la plus fidèle dépend du motif.
+- Les degrés, contreparties, virements parallèles et chemins amont forment la base des
+  features Cypher de M1. M0 s'appuiera d'abord sur les degrés et les relations nouvelles,
+  les cycles seulement en complément.
+- La projection `(:Account)-[:PAID]->(:Account)` reste inutile : les chemins de longueur 3
+  s'écrivent directement sur `SENT` / `TO` à un coût faible.

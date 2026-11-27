@@ -36,3 +36,9 @@ explanation:
   edge_entropy: 0.1
   random_repeats: 10
 output: outputs/iter2
+descriptors:
+  # Échantillon : tous les positifs et des négatifs tirés par partition.
+  negatives_per_split: 300
+  batch_size: 200
+  # Plafond des comptages de chemins (cycles et chemins amont) par transaction.
+  path_cap: 1000

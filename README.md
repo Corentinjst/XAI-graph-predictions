@@ -93,7 +93,7 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/iter1.yaml` | Fenêtre retenue (3 au 5 septembre) et vérité terrain | `prepare.py` |
 | `configs/context_study.yaml` | Effet du protocole temporel sur les contextes | `window_study.py` |
 | `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
-| `configs/iter2.yaml` | Fenêtre retenue, protocole strict | `prepare.py` |
+| `configs/iter2.yaml` | Fenêtre retenue, protocole strict ; descripteurs du voisinage local calculés en Cypher | `prepare.py`, `descriptors.py` |
 
 ## Vérifications
 
@@ -139,6 +139,18 @@ MATCH (p:Pattern {type: 'CYCLE'})<-[:IN_PATTERN]-(t:Transaction)
 WITH p LIMIT 1
 MATCH (p)<-[i:IN_PATTERN]-(t:Transaction), (u:Account)-[s:SENT]->(t)-[r:TO]->(v:Account)
 RETURN p, i, t, u, s, r, v;
+```
+
+Une transaction de motif `CYCLE` qui ferme un cycle avec des virements antérieurs, dans
+l'ordre du temps. C'est le descripteur `cycles_len*` de `src/xai_aml/descriptors.py`.
+
+```cypher
+MATCH (:Pattern {type: 'CYCLE'})<-[:IN_PATTERN]-(t:Transaction)
+MATCH (u:Account)-[s:SENT]->(t)-[r:TO]->(v:Account)
+MATCH c = (v) ((:Account)-[:SENT]->(x:Transaction WHERE x.timestamp < t.timestamp)
+               -[:TO]->(:Account)){2,3} (u)
+WHERE all(i IN range(0, size(x) - 2) WHERE x[i].timestamp <= x[i + 1].timestamp)
+RETURN u, s, t, r, v, c LIMIT 1;
 ```
 
 ## Périmètre et suite
