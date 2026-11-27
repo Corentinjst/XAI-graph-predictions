@@ -43,3 +43,24 @@ def transactions():
                      "payment_currency": "USD", "payment_format": "ACH",
                      "label": i % 2, "split": split})
     return pd.DataFrame(rows)
+
+
+# (émetteur, destinataire, minute). La cible t2 (C→A, minute 4) ferme le cycle A→B→C ;
+# t3 est de la même minute, t4 un virement parallèle antérieur, t5 est postérieure.
+CYCLE_EDGES = [("A", "B", 0), ("B", "C", 2), ("C", "A", 4), ("C", "A", 4), ("C", "A", 1),
+               ("A", "B", 6), ("D", "C", 0), ("B", "D", 3)]
+
+
+@pytest.fixture
+def cycle_frame():
+    from xai_aml.data import CANONICAL
+
+    def build(dataset_id):
+        rows = [{"tx_id": f"{dataset_id}:{i}", "source_row": i, "source": "1:" + u,
+                 "target": "1:" + v, "from_bank": "1", "from_account": u, "to_bank": "1",
+                 "to_account": v, "timestamp": 1_662_000_000 + 60 * minute,
+                 "amount_received": 10.0, "amount_paid": 10.0, "receiving_currency": "USD",
+                 "payment_currency": "USD", "payment_format": "ACH", "label": 0,
+                 "split": "train"} for i, (u, v, minute) in enumerate(CYCLE_EDGES)]
+        return pd.DataFrame(rows)[CANONICAL]
+    return build

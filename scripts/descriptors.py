@@ -16,8 +16,8 @@ import torch
 
 from xai_aml.common import ROOT, load_config, write_json
 from xai_aml.data import ContextIndex, check_temporal
-from xai_aml.descriptors import (CYCLES, DEGREES, DESCRIPTORS, local_descriptors,
-                                 profile_descriptors, reference_degrees)
+from xai_aml.descriptors import (CYCLES, DEGREES, DESCRIPTORS, RECENCY, local_descriptors,
+                                 profile_descriptors, reference_descriptors)
 from xai_aml.neo4j_store import Neo4jStore
 from xai_aml.patterns import PATTERN_TYPES
 
@@ -105,10 +105,11 @@ def main():
                                             cfg["batch_size"], cfg["path_cap"])
         data = sample.merge(values, on="tx_id", validate="one_to_one")
         # Contrôle indépendant : les degrés Cypher doivent égaler le recalcul pandas.
-        reference = reference_degrees(frame, data.tx_id)
-        mismatched = (data[DEGREES].to_numpy() != reference[DEGREES].to_numpy()).any(axis=1)
+        reference = reference_descriptors(frame, data.tx_id)
+        mismatched = (data[DEGREES + RECENCY].to_numpy()
+                      != reference[DEGREES + RECENCY].to_numpy()).any(axis=1)
         if mismatched.any():
-            raise AssertionError(f"{mismatched.sum()} transactions : degrés Cypher ≠ pandas.")
+            raise AssertionError(f"{mismatched.sum()} transactions : degrés ou récence Cypher ≠ pandas.")
         load = data.dst_out + data.src_in
         cases = {"le plus connecté": data.tx_id[load.idxmax()],
                  "médian": data.tx_id[(load - load.median()).abs().idxmin()]}
