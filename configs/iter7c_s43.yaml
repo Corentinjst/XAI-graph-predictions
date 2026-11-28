@@ -1,0 +1,58 @@
+# Itération 7c : nouveau tirage des leurres de l'itération 6b (graine 43), au seul niveau
+# 100 %. Tout le reste est identique à `iter6b.yaml`. Protocole fixé avant tout résultat.
+seed: 42
+run: iter7c-s43
+# Petites bases Neo4j : <dataset>-7c-s43-<sorte>-<niveau>.
+dataset_tag: 7c-s43
+data:
+  processed: data/processed/iter2
+  temporal: strict
+model:
+  layers: 2
+training:
+  device: cpu
+  threads: 2
+  # Plafond de l'itération 5 (PGExplainer, ensemble commun).
+  max_context_edges: 1000
+models:
+  M2: {kind: m2, run: outputs/iter3/m2/seed43}
+  M1: {kind: m1, run: outputs/iter3/m1/seed42}
+descriptors: outputs/iter3/descriptors.parquet
+cohort:
+  false_alerts: 50
+decoys:
+  # Chemins alternatifs (chaînes amont x→y→u, cycles v→a→b→u) et témoin de même volume
+  # (virements sortants y→z chez un voisin, sans chemin vers la cible).
+  kinds: [chemins, bruit]
+  # Nombre de leurres par cible : part de la taille du contexte (arrondi supérieur).
+  # Niveaux emboîtés : un tirage unique, dont on garde les premiers.
+  levels: [1.0]
+  # Une chaîne amont alternative est datée dans l'heure qui précède la transaction
+  # qu'elle prolonge.
+  chain_window_seconds: 3600
+  # Plafond relevé pour garder toute la cohorte une fois les leurres ajoutés.
+  max_context_edges: 5000
+  seed: 43
+explanation:
+  budgets: [5]
+  stability_budget: 5
+  random_repeats: 10
+  path_cap: 1000
+  donors: {search: 10, evaluation: 10}
+  absence_delay: train_median
+  guided:
+    single_transactions: 15
+    cycles: 5
+    chains: 5
+    sufficiency: 0.9
+    max_budget: 20
+  redundancy: 0.9
+  bootstrap: 1000
+  pg:
+    seeds: [42, 43]
+    training_cases: 64
+    epochs: 15
+    learning_rate: 0.003
+    edge_size: 0.005
+    edge_entropy: 0.1
+output: outputs/iter7/decoys/s43

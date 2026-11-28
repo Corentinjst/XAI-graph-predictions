@@ -116,7 +116,7 @@ def main():
     for kind, level in runs:
         kept = (decoys["chemins"].iloc[:0] if kind == "aucun"
                 else select(decoys[kind], level, sizes))
-        sub_id = f"{base.dataset_id}-6b-{kind}-{percent(level)}"
+        sub_id = f"{base.dataset_id}-{config.get('dataset_tag', '6b')}-{kind}-{percent(level)}"
         started = time.perf_counter()
         perturbed = perturbed_frame(frame, kept)
         graph = (base.graph if kept.empty else

@@ -164,6 +164,15 @@ def prepare_setting(config, graph=None, dataset_id=None, explainers=None, pg_rep
         edge_of={tx: i for i, tx in enumerate(test_graph.tx_ids)})
 
 
+def contradiction_for(setting, context, tx):
+    """Transactions fictives qui contredisent les absences de la cible `tx` (itération 5)."""
+    encoder = setting.encoder
+    numeric = encoder["numeric_features"].index("timestamp_hours")
+    return Contradiction(context, int(setting.graph.timestamps[setting.edge_of[tx]]),
+                         setting.delays, encoder["feature_names"].index("timestamp_hours"),
+                         encoder["mean"][numeric], encoder["std"][numeric])
+
+
 def fetch_candidates(setting, targets, contexts, budgets):
     """E1, E2 (chaque budget) et unités nommées en Cypher, contrôlés contre Python."""
     gcfg = setting.config["explanation"]["guided"]
@@ -209,7 +218,7 @@ def explain_cohort(setting, cohort, budgets, stability=True, redundancy=None,
     seed, repeats = config["seed"], cfg["random_repeats"]
     graph, groups, search, evaluation = (setting.graph, setting.groups, setting.search,
                                          setting.evaluation)
-    edge_of, times = setting.edge_of, graph.timestamps.numpy()
+    edge_of = setting.edge_of
     targets = sorted(set().union(*cohort.values()), key=edge_of.get)
     contexts = {tx: setting.index.context(edge_of[tx]) for tx in targets}
     missing = [tx for tx, c in contexts.items() if c is None]
@@ -232,9 +241,7 @@ def explain_cohort(setting, cohort, budgets, stability=True, redundancy=None,
                 if abs(got - setting.scores[name][tx]) > tolerance:
                     raise AssertionError(f"{name} : masque identité ≠ score enregistré ({tx}).")
 
-    encoder, model, explainers = setting.encoder, setting.model, setting.explainers
-    time_column = encoder["feature_names"].index("timestamp_hours")
-    numeric = encoder["numeric_features"].index("timestamp_hours")
+    model, explainers = setting.model, setting.explainers
 
     def selections(scorer, context, local, k, tx, cache):
         """Explications de budget k : stratégies fixes et méthode guidée, avec leur coût."""
@@ -271,8 +278,7 @@ def explain_cohort(setting, cohort, budgets, stability=True, redundancy=None,
         return out
 
     def contradiction(context, tx):
-        return Contradiction(context, int(times[edge_of[tx]]), setting.delays, time_column,
-                             encoder["mean"][numeric], encoder["std"][numeric])
+        return contradiction_for(setting, context, tx)
 
     def e5_order(scorer, context):
         logit0 = scorer.score(context, np.ones(context.num_edges))[1][0]

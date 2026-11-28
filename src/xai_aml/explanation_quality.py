@@ -275,3 +275,87 @@ def composite_fidelity(scorer, context, elements, groups, donors, contradict, ab
                 "fid_minus_fixed_logit", "gain", "gain_fixed"):
         out[f"random_{key}"] = float(np.mean([r[key] for r in results[1:]]))
     return out
+
+
+# Fidélité robuste (itération 7) : Zheng et al., « Towards Robust Fidelity for Evaluating
+# Explainability of GNNs », ICLR 2024, étendue aux éléments de l'itération 5.
+
+ROBUST_KEYS = ("fid_plus", "fid_plus_logit", "fid_minus_fixed", "fid_minus_fixed_logit",
+               "fid_minus", "fid_minus_logit", "gain_fixed", "gain")
+
+
+def _robust_sample(context, row, elements, others, uncited, groups, donor, index, contradict,
+                   alpha_plus, alpha_minus, rng):
+    """Les trois mondes d'un tirage : défaire (Fid+), garder à attributs fixes, garder (Fid−)."""
+    removed = [i for i in elements.transactions if rng.random() < alpha_plus]
+    replaced = [g for g in elements.attributes if rng.random() < alpha_plus]
+    contradicted = [a for a in elements.absences if rng.random() < alpha_plus]
+    keep = np.ones(context.num_edges, dtype=bool)
+    keep[removed] = False
+    undo = World(keep=keep,
+                 attributes=_replaced(row, donor, groups, replaced) if replaced else None,
+                 added=tuple(contradict(contradicted, donor, index)) if contradicted else ())
+    kept = np.ones(context.num_edges, dtype=bool)
+    kept[[i for i in others if rng.random() >= alpha_minus]] = False
+    swapped = [g for g in uncited if rng.random() >= alpha_minus]
+    keep_complete = World(keep=kept,
+                          attributes=_replaced(row, donor, groups, swapped) if swapped else None)
+    return [undo, World(keep=kept), keep_complete]
+
+
+def robust_fidelity(scorer, context, elements, groups, donors, contradict, absences,
+                    alpha_plus, alpha_minus, samples, rng):
+    """Fidélité robuste d'une explication et de son témoin aléatoire de même composition.
+
+    - Fid+ : chaque élément de E est défait avec la probabilité `alpha_plus` (transaction
+      retirée, groupe d'attributs remplacé par un donneur, absence contredite).
+    - Fid− : E est gardée ; chaque autre transaction du contexte l'est avec la probabilité
+      `alpha_minus`. En version complète, chaque groupe d'attributs non cité est en plus
+      remplacé avec la probabilité 1 − `alpha_minus`.
+
+    Le tirage m utilise le donneur m modulo leur nombre. Avec `alpha_plus` = 1,
+    `alpha_minus` = 0 et autant de tirages que de donneurs, on retrouve exactement
+    `evaluate_explanations`. Le témoin tire, à chaque tirage, une explication aléatoire de
+    même composition puis la même perturbation.
+    """
+    target = int(context.target_pos)
+    row = context.edge_attr[target].numpy()
+    candidates = _candidates(context)
+    names = list(groups)
+
+    def sample(e, m):
+        chosen = set(e.transactions)
+        return _robust_sample(context, row, e, [i for i in candidates if i not in chosen],
+                              [g for g in names if g not in e.attributes], groups,
+                              donors[m % len(donors)], m, contradict, alpha_plus, alpha_minus,
+                              rng)
+
+    worlds = [World()]
+    for m in range(samples):
+        worlds += sample(elements, m)
+    for m in range(samples):
+        draw = Elements(
+            tuple(sorted(rng.choice(candidates, len(elements.transactions), replace=False)
+                         .tolist())) if elements.transactions else (),
+            tuple(sorted(rng.choice(names, len(elements.attributes), replace=False).tolist()))
+            if elements.attributes else (),
+            tuple(sorted(rng.choice(list(absences), len(elements.absences), replace=False)
+                         .tolist())) if elements.absences else ())
+        worlds += sample(draw, m)
+    p, logit = scorer.score_worlds(context, worlds)
+    p0, l0 = float(p[0]), float(logit[0])
+
+    def measures(offset):
+        part = slice(offset, offset + 3 * samples)
+        pu, pf, pk, lu, lf, lk = (np.asarray(v[part])[i::3] for v in (p, logit) for i in range(3))
+        out = {"fid_plus": p0 - pu.mean(), "fid_plus_logit": l0 - lu.mean(),
+               "fid_minus_fixed": p0 - pf.mean(), "fid_minus_fixed_logit": l0 - lf.mean(),
+               "fid_minus": p0 - pk.mean(), "fid_minus_logit": l0 - lk.mean()}
+        out["gain_fixed"] = out["fid_plus_logit"] - out["fid_minus_fixed_logit"]
+        out["gain"] = out["fid_plus_logit"] - out["fid_minus_logit"]
+        return {key: float(value) for key, value in out.items()}
+
+    explanation, witness = measures(1), measures(1 + 3 * samples)
+    return {"p_original": p0, "logit_original": l0, **explanation,
+            **{f"random_{key}": value for key, value in witness.items()},
+            "worlds": len(worlds)}
