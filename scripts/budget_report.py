@@ -36,15 +36,18 @@ PANELS = {"structure": (["E0", "E1", "E2", "E3", "G-structure"], "gain_fixed",
 INK, MUTED, GRID, SURFACE = "#0b0b0b", "#898781", "#e1e0d9", "#fcfcfb"
 
 
-def with_e3_mean(frame):
-    """E3 rapporté sur ses deux graines : moyenne par cible des deux explicateurs."""
+def with_e3_mean(frame, keys=("model", "tx_id", "budget")):
+    """E3 rapporté sur ses deux graines : moyenne par cible des deux explicateurs.
+
+    `keys` identifie une explication (l'itération 6b y ajoute la sorte et le niveau de
+    leurres)."""
+    keys = list(keys)
     e3 = frame[frame.strategy.isin(["E3", "E3 graine 43"])]
     if e3.empty:
         return frame
-    numeric = e3.select_dtypes("number").columns.difference(["budget"])
-    mean = e3.groupby(["model", "tx_id", "budget"], as_index=False)[list(numeric)].mean()
-    first = e3[e3.strategy == "E3"].drop(columns=list(numeric)).merge(
-        mean, on=["model", "tx_id", "budget"])
+    numeric = e3.select_dtypes("number").columns.difference(keys)
+    mean = e3.groupby(keys, as_index=False)[list(numeric)].mean()
+    first = e3[e3.strategy == "E3"].drop(columns=list(numeric)).merge(mean, on=keys)
     return pd.concat([frame[~frame.strategy.isin(["E3", "E3 graine 43"])], first],
                      ignore_index=True)
 

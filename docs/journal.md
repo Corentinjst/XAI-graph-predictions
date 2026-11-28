@@ -948,3 +948,353 @@ on cite de contexte, plus on cite ce qui joue à décharge.
   car G-complète ne contient presque pas de transactions.
 - **Pour l'article.** La méthode guidée, les courbes en k et le constat « fidèle = raccourci »
   forment l'expérience 3 et la réponse à Q4 et Q5.
+
+---
+
+## Faire varier la structure — 28 novembre 2026
+
+**Question.** La qualité des explications dépend-elle de la structure du graphe (§7, Q3) ?
+H3 : plus il existe de chemins alternatifs autour d'une transaction, moins une explication
+compacte est nécessaire, et Fid+ baisse à taille fixée.
+
+Deux expériences, qui ne changent chacune qu'une chose :
+- **6a, variation naturelle** : une autre fenêtre, avec des modèles ré-entraînés ;
+- **6b, variation contrôlée** : des leurres autour des cibles, avec des modèles figés.
+
+Le protocole a été commité avant tout résultat (`configs/iter6a.yaml`, `iter6b.yaml`).
+
+**Socle commun.** La boucle d'explication de l'itération 5 est extraite dans
+`src/xai_aml/explain_run.py`, pour être rejouée sur un autre graphe ou une autre base.
+- L'itération 5, relancée avec ce socle, est identique sur toutes ses colonnes (hors
+  temps de calcul).
+- Une colonne s'ajoute : le score sans aucun contexte. Il égale celui de l'itération 4 à
+  3·10⁻⁶ près.
+- **Incident.** La relecture des 965 000 transactions des jours ouvrés, en une requête, a
+  saturé le tas de Neo4j (1 Go) et arrêté la base.
+  - `fetch_transactions` lit désormais par tranches de 6 h.
+  - Le résultat est identique sur le week-end, en 14 s.
+
+### 6a. La fenêtre des jours ouvrés (5 au 7 septembre), modèles ré-entraînés
+
+**Changement.** Seule la fenêtre change ; le découpage reste 60 / 20 / 20. Toute la chaîne
+est rejouée :
+- préparation et import dans Neo4j ;
+- descripteurs Cypher ;
+- M0, M1, et M2 sur trois graines ;
+- explications de l'itération 5.
+
+Les modèles expliqués sont choisis sur la seule AP de validation : M2 graine 42, M1 graine
+44.
+
+```bash
+uv run --locked python scripts/structure_report.py --part 6a   # après la chaîne du README
+```
+
+**Les deux graphes**, mesurés en Cypher (`outputs/iter6a/windows.md`) :
+
+| Caractéristique | Week-end | Jours ouvrés |
+|---|---:|---:|
+| Transactions | 414 812 | 964 739 |
+| Comptes | 162 388 | 234 947 |
+| Transactions par compte | 2,55 | 4,11 |
+| Prévalence | 0,19 % | 0,10 % |
+| Contexte strict médian de la cohorte (9e décile) | 8 (31) | 32 (92) |
+| Cibles de test exclues (contexte > 1 000 arêtes) | 13 % | 23 % |
+| Blanchiments de test exclus | 10 sur 153 | 55 sur 209 |
+| Blanchiments : relation nouvelle / émetteur sans passé | 94 % / 42 % | 97 % / 31 % |
+
+**Modèles** (AP de test, trois graines) :
+
+| Modèle | Week-end | Jours ouvrés |
+|---|---:|---:|
+| Aléatoire | 0,002 | 0,001 |
+| M0 règles | 0,029 | 0,019 |
+| M1 | 0,111 ± 0,058 | 0,087 ± 0,026 |
+| M2 | 0,075 ± 0,018 | 0,052 ± 0,019 |
+| M2 cible seule | 0,028 | 0,015 |
+
+**Critères de réplication** (fixés avant les résultats) :
+- **Reproduits sur les jours ouvrés :**
+  - R1 : M1 et M2 battent M0 et l'aléatoire ;
+  - R2 : M2 utilise son contexte ;
+  - R3 : le format est le premier attribut pour 98 à 100 % des vraies alertes ;
+  - R4 : E1 a le meilleur rappel structurel ;
+  - R5 : J5, avec G-complète − E1+E5 = +12,7 (M2) et +8,3 (M1) ;
+  - R6 : la méthode guidée retrouve moins le motif que E1.
+- **Non reproduit :**
+  - R7 : le contexte de M2 ne joue plus à décharge que pour 25 % des cibles, contre 84 %
+    sur le week-end.
+
+**Explications à k = 5** (blanchiments, contexte > 5 ; 97 cibles le week-end, 137 en
+semaine) :
+
+| Modèle | Stratégie | Fid+ (week-end → semaine) | J fixe | J complet | Rappel du motif |
+|---|---|---:|---:|---:|---:|
+| M2 | E1 | −1,52 → 0,12 | −0,23 → −0,55 | −12,1 → −11,8 | 0,49 → 0,47 |
+| M2 | E3 | −0,52 → 0,10 | 1,80 → −0,48 | −10,0 → −11,5 | 0,30 → **0,00** |
+| M2 | G-structure | 0,27 → 0,65 | 3,29 → 0,82 | −8,8 → −10,7 | 0,21 → 0,30 |
+| M2 | G-complète | 16,7 → 16,0 | 19,4 → 15,5 | 19,2 → 15,1 | 0,00 → 0,02 |
+| M1 | E1 | 0,58 → −0,05 | 0,81 → −0,20 | −8,5 → −10,2 | 0,49 → 0,47 |
+| M1 | G-structure | 0,77 → 0,52 | 1,89 → 1,41 | −7,8 → −9,4 | 0,37 → 0,23 |
+| M1 | G-complète | 11,3 → 12,6 | 12,0 → 13,2 | 12,5 → 12,8 | 0,15 → 0,12 |
+
+- **G\*** : pour M2 en semaine, il s'arrête à un seul élément, le format, dans presque tous
+  les cas. Plus rien ensuite n'améliore J, et la suffisance n'est presque jamais atteinte
+  (2 à 5 %). Pour M1, G* garde 2 à 3 éléments, comme le week-end.
+- **E3 en semaine** :
+  - PGExplainer s'est entraîné normalement : la perte baisse, et les deux graines
+    s'accordent mieux que le week-end (Jaccard 0,80 contre 0,53) ;
+  - 39 % des transactions qu'il choisit touchent u ou v, comme le week-end ;
+  - mais ce ne sont jamais les plus récentes (aucune en commun avec E1), et aucune
+    n'appartient au motif.
+- **Coût** :
+  - descripteurs Cypher : 3,4 ms par transaction, contre 1,3 ms le week-end (le compte le
+    plus actif émet 37 322 virements) ;
+  - explications : 8 min, contre 6 le week-end.
+
+### 6b. Leurres locaux, modèles figés (H3, redondance)
+
+**Changement.** Seul le graphe change. Les modèles M2 graine 43 et M1 graine 42, le
+PGExplainer, la cohorte et les seuils restent ceux de l'itération 5 (empreintes vérifiées).
+
+- **Deux sortes de leurres**, des transactions licites fictives ajoutées autour de chaque
+  cible (`src/xai_aml/decoys.py`) :
+  - **chemins alternatifs** : chaque leurre ferme un nouveau chemin vers la cible u→v :
+    - une chaîne amont x→y, quand y→u existe, datée dans l'heure qui précède y→u ;
+    - ou un cycle a→b, quand v→a et b→u existent, daté entre les deux ;
+  - **bruit** : témoin de même volume, un virement sortant y→z chez un voisin, vers un
+    compte qui n'a jamais payé une cible. Aucun chemin ne se ferme ; M1 n'y est pas
+    sensible par construction.
+- **Règles communes** :
+  - aucun leurre ne touche un compte de cible : attributs, ports, degrés et absences des
+    cibles sont inchangés ;
+  - attributs tirés de transactions licites de train ;
+  - label 0, aucun motif.
+- **Niveaux** : 0, 25, 50 et 100 % de la taille du contexte de la cible, emboîtés.
+- **Où un chemin est possible.** Il faut un virement reçu par u depuis un compte qui n'est
+  pas lui-même une cible. C'est le cas pour 61 cibles de M1 et 54 de M2 (44 blanchiments,
+  un sur trois). Les autres comptes qui paient u sont souvent d'autres comptes du motif.
+- **Neo4j.** Chaque graphe perturbé a sa petite base : les contextes perturbés de la
+  cohorte, ses motifs et les leurres, marqués `:Decoy` (3 100 à 7 700 transactions). Les
+  requêtes E1, E2, unités et descripteurs sont inchangées.
+- **Redondance (5c).** On relance G-structure sans les éléments de sa première
+  explication. L'explication est **non unique** si la seconde, disjointe, apporte au moins
+  90 % de l'amélioration de la première sur l'explication vide, Δ = J(E) − J(∅).
+  - **Écart au plan :** le plan comparait J(E₂) à J(E₁). Mais deux raisons
+    interchangeables ont chacune un J proche de 0 (retirer l'une ne change rien, l'autre
+    reste) : elles auraient été déclarées uniques. Un test le vérifie sur un scoreur
+    jouet.
+
+```bash
+uv run --locked python scripts/perturb_structure.py --config configs/iter6b.yaml
+uv run --locked python scripts/structure_report.py --part 6b
+```
+
+**Point de méthode découvert en route.** Le contexte d'une cible est le sous-graphe induit
+sur les comptes à deux sauts.
+- Un leurre y→z fait entrer z dans ce cercle, et avec lui d'anciens virements entre comptes
+  du second saut. Le bruit ajoute donc un peu plus que ses propres transactions.
+- Les requêtes Cypher n'en sont pas affectées : leurs chemins ne passent jamais par deux
+  comptes du second saut.
+- Mais une explication peut citer ces virements. Chaque petite base est donc construite à
+  partir des contextes perturbés eux-mêmes.
+
+**Mesures** (`outputs/iter6b/structure.md`, figures `fid_plus_decoys.png` et
+`redundancy_decoys.png`). À k = 5, sur les cibles où un chemin est possible :
+
+| Modèle | Stratégie | Fid+ (0 → chemins 100 %) | Fid+ (bruit 100 %) | Cite un leurre (chemins / bruit) | Rappel (0 → chemins / bruit) | Jaccard avec le niveau 0 (chemins / bruit) |
+|---|---|---:|---:|---:|---:|---:|
+| M1 | E1 | 1,00 → 0,93 | 1,00 | 0 / 0 | 0,48 → 0,48 / 0,48 | 1,00 / 1,00 |
+| M1 | E2 | 0,38 → 0,24 | 0,38 | 74 % / 0 | 0,31 → 0,27 / 0,31 | 0,44 / 1,00 |
+| M1 | G-structure | 0,97 → 0,89 | 0,96 | 46 % / 0 | 0,40 → 0,33 / 0,40 | 0,70 / 0,98 |
+| M2 | E1 | −1,26 → −1,32 | −1,23 | 0 / 0 | 0,48 → 0,48 / 0,48 | 1,00 / 1,00 |
+| M2 | E2 | −0,29 → −0,17 | −0,31 | 70 % / 0 | 0,31 → 0,27 / 0,31 | 0,46 / 1,00 |
+| M2 | E3 | −0,62 → −0,69 | −0,28 | 28 % / 94 % | 0,33 → 0,37 / 0,11 | 0,51 / 0,22 |
+| M2 | G-structure | 0,32 → 0,24 | 0,30 | 35 % / 50 % | 0,10 → 0,09 / 0,09 | 0,61 / 0,52 |
+| M2 | G-complète | 16,8 → 16,1 | 16,6 | 22 % / 11 % | 0,01 → 0,01 / 0,01 | 0,81 / 0,87 |
+
+**Jalon J6** (G-structure, k = 5, chemin possible, IC apparié à 95 %) :
+
+| Modèle | ΔFid+ chemins | ΔFid+ bruit | Différence | Non unique (0 → chemins 100 %) |
+|---|---:|---:|---:|---:|
+| M1 | −0,077 [−0,136 ; −0,023] | −0,006 [−0,022 ; 0,004] | −0,071 [−0,126 ; −0,023] | 8 % → 13 % (Δ IC [−0,03 ; 0,13]) |
+| M2 | −0,080 [−0,150 ; −0,004] | −0,022 [−0,049 ; 0,005] | −0,058 [−0,118 ; 0,009] | 2 % → 6 % (Δ IC [−0,02 ; 0,11]) |
+
+**Score des modèles figés.**
+- Les chemins alternatifs font un peu baisser les scores (−0,03 log-odds en moyenne). M1
+  perd 6 alertes sur 82.
+- Le bruit fait monter un peu le score de M2 (+0,11), sans changer celui de M1.
+
+**Redondance sur toute la cohorte, sans leurre** : 13 % des explications G-structure de M1
+sont non uniques, contre 0,5 % de celles de M2.
+
+**Coût.**
+- Avec les chemins à 100 %, la requête E2 coûte trois fois plus (0,016 → 0,049 s pour 242
+  cibles) et les unités 1,8 fois plus. Le bruit ne change rien à Cypher.
+- Le plus grand contexte passe de 613 à 1 879 transactions.
+- Chaque niveau prend 1,5 à 2,5 min ; l'expérience entière 14 min.
+- **Contrôles** :
+  - au niveau 0, la petite base redonne les descripteurs de la base complète ;
+  - les explications déterministes sont identiques à l'itération 5 (2 920) ;
+  - la justesse Cypher égale Python sur 11 452 explications.
+
+**Conclusion.**
+
+- **Jalon J6 atteint par M1, de justesse.**
+  - **Ce qui le confirme.** Les chemins alternatifs rendent l'explication G-structure
+    moins nécessaire, et nettement plus que le bruit de même volume.
+  - **Ce qui le nuance.**
+    - L'effet est faible : −0,08 log-odds, soit environ 8 % du Fid+.
+    - La hausse de la redondance (8 % → 13 %) a un IC qui contient 0.
+    - Pour M2, la baisse existe (IC < 0), mais sa différence avec le bruit n'est pas
+      significative.
+  - **H3** est donc confirmée dans son sens, avec une ampleur modeste : doubler le
+    contexte par des chemins alternatifs n'enlève qu'une petite part de nécessité.
+- **Les leurres trompent les explications qui cherchent des chemins.**
+  - **E2.** Elle prend les chaînes les plus récentes : elle cite un leurre dans 70 à 74 %
+    des cas dès 25 %, et son rappel baisse (0,31 → 0,27).
+  - **G-structure.** Elle cite des leurres dans 35 à 46 % des cas ; pour M1, son rappel
+    passe de 0,40 à 0,33.
+  - **E1** n'en cite jamais, mais **par construction** : aucun leurre ne touche u ni v.
+    Sa robustesse ne prouve donc rien ici.
+- **PGExplainer est attiré par le bruit.**
+  - Sous le bruit, E3 cite un leurre dans 94 % des cas, et son rappel tombe de 0,33 à
+    0,11.
+  - Son explication ne garde que 22 % de celle du graphe d'origine (Jaccard).
+  - Son Fid+ *augmente* pourtant (−0,62 → −0,28) : le bruit rend E3 « plus fidèle »
+    et moins juste à la fois.
+- **Les raccourcis résistent à la structure.**
+  - G-complète et G* gardent le format et changent peu (Jaccard 0,81 à 0,99).
+  - Sur les jours ouvrés, R3, R5 et R6 sont reproduits : « fidèle = raccourci » n'est pas
+    une particularité du week-end.
+- **Ce qui dépend de la fenêtre** (régime ré-entraîné).
+  - **Le contexte à décharge de M2 était propre au week-end.** En semaine, il ne joue à
+    décharge que pour 25 % des cibles, il incrimine 69 % d'entre elles, et le Fid+ de E1
+    devient positif (0,12).
+  - **Le graphe plus dense rend les contextes 4 fois plus grands.** Il exclut aussi 26 %
+    des blanchiments de test (plafond de 1 000 arêtes), contre 7 %.
+  - **Le gain J de G-structure baisse** (M2 3,3 → 0,8 ; M1 1,9 → 1,4), ce qui va dans le
+    sens de H3, mais les modèles diffèrent.
+  - **E1 reste le plus juste** sur les deux fenêtres (rappel 0,47 à 0,49).
+- **Q3.**
+  - La structure agit surtout sur ce que *choisissent* les explications, pas sur leur
+    nécessité : les leurres entrent dans E2, E3 et G-structure, et font baisser leur
+    justesse.
+  - Elle agit aussi par le modèle : un même type de modèle, appris sur un graphe plus
+    dense, s'appuie davantage sur son contexte.
+- **Redondance (5c).** Sans leurre, 13 % des explications G-structure de M1 sont non
+  uniques, contre 0,5 % pour M2. Signaler ces cas à l'analyste est donc utile surtout pour M1.
+- **Limites.**
+  - Les chemins alternatifs ne sont possibles que pour un tiers des blanchiments : ceux
+    dont u a un passé entrant hors cohorte.
+  - Les leurres sont placés autour de la cohorte, et non sur tout le graphe.
+  - La comparaison des fenêtres mêle densité, taille et prévalence.
+
+**Décisions pour la suite.**
+- **Pour l'article.** L'expérience 4 combine les deux régimes : 6a (ré-entraîné) et 6b
+  (figé). On reprend les figures `outputs/iter6b/figures/fid_plus_decoys.png` et
+  `redundancy_decoys.png`.
+- **Aucune nouvelle expérience structurelle.** Les axes taille et LI-Small restent des
+  perspectives.
+
+---
+
+## Choisir l'explication par une règle — 28 novembre 2026
+
+**Question.** Peut-on choisir la forme d'une explication d'après le seul voisinage local
+(§8, Q5) ? Quelles caractéristiques du graphe permettent une explication structurelle ?
+
+**Changement.** Aucune nouvelle donnée : la règle apprend sur les explications des
+itérations 4 et 5 (week-end), puis elle est appliquée à celles de 6a (jours ouvrés). Le
+protocole est dans `configs/iter6c.yaml`, commité avant tout résultat.
+- **Variables** : uniquement ce que voit la prédiction.
+  - les 13 descripteurs stricts, la taille du contexte et trois drapeaux d'absence ;
+  - ni attributs, ni score, ni label, ni motif (un test le vérifie).
+- **Deux arbres de décision par modèle** (`src/xai_aml/guidance.py`), de profondeur 3 au
+  plus, avec au moins 10 cibles par feuille et des classes équilibrées :
+  1. **Citer la structure ?** Le contexte incrimine-t-il la cible ? Le score sans
+     contexte doit être plus bas, d'au moins 10⁻⁴ log-odds.
+  2. **Voisins ou chemins ?** Laquelle de E1 et E2 a le meilleur J à attributs fixes, à
+     k = 5 (E1 en cas d'égalité) ? Cette question n'est posée que là où le contexte
+     incrimine.
+- **Évaluation** :
+  - validation croisée répétée (2 plis × 25), chaque cible recevant la moyenne de ses
+    résultats hors pli ;
+  - IC par bootstrap apparié sur les cibles ;
+  - transfert : arbres appris sur tout le week-end, appliqués aux jours ouvrés.
+- **Tolérance de 10⁻⁴ : écart au plan.** M2 calcule par lots, et deux évaluations d'un
+  même contexte diffèrent jusqu'à 3·10⁻⁶. Sans tolérance, 8 % des cibles de M2
+  paraissaient incriminantes, dont des cibles sans aucun contexte.
+
+```bash
+uv run --locked python scripts/guidance_rule.py --config configs/iter6c.yaml
+```
+
+**Mesures** (`outputs/iter6c/guidance.md`) :
+
+| Fenêtre | Modèle | Contexte incriminant | Q1 : exactitude équilibrée | E2 meilleure | Q2 : J règle − toujours E1 | Rappel règle − E1 |
+|---|---|---:|---:|---:|---:|---:|
+| Week-end | M2 | 3 % | non apprise (5 cibles) | — | — | — |
+| Week-end | M1 | 61 % | 0,69 [0,65 ; 0,73] | 17 % | **−0,28** [−0,50 ; −0,09] | −0,12 [−0,18 ; −0,06] |
+| Jours ouvrés | M2 | 69 % | 0,68 [0,63 ; 0,72] | 55 % | +0,35 [0,21 ; 0,51] | −0,19 [−0,28 ; −0,09] |
+| Jours ouvrés | M1 | 79 % | 0,77 [0,71 ; 0,81] | 47 % | +0,29 [0,15 ; 0,43] | −0,19 [−0,29 ; −0,10] |
+| Transfert week-end → semaine | M1 | — | 0,68 [0,61 ; 0,75] | — | +0,01 [−0,12 ; 0,14] | — |
+
+- **Comparaison, M1 week-end** (J à attributs fixes, sur les cibles où le contexte
+  incrimine) :
+
+  | Choix | J |
+  |---|---:|
+  | Règle | 0,88 |
+  | Toujours E1 | 1,16 |
+  | Oracle (meilleure de E1 et E2) | 1,36 |
+  | G-structure (11 ms par cible) | 1,51 |
+
+  L'arbre prédit en 13 µs.
+- **Les arbres, réponse lisible au §8** :
+  - **M1 week-end, citer la structure :** oui si le contexte a au moins 2 transactions et
+    que la relation u→v est nouvelle ; non sinon.
+  - **M1 week-end, voisins ou chemins :** chemins (E2) s'il existe une chaîne amont vers u
+    et que le contexte est petit (≤ 16) ou l'émetteur actif depuis moins de 2 h ; voisins
+    (E1) sinon.
+  - **M1 semaine, citer la structure :** oui quand l'émetteur était inactif depuis plus de
+    4 h ou que le destinataire l'était depuis plus de 8 h.
+  - **M1 semaine, voisins ou chemins :** chemins quand u a déjà reçu des virements, et que
+    le contexte dépasse 26 transactions ou que u a déjà émis plusieurs virements ; voisins
+    sinon.
+- **Contexte incriminant et voisinage juste** (Q2, cible par cible) : le lien est faible.
+  - Pour M1 le week-end, le rappel de E1 vaut 0,53 là où le contexte incrimine, contre
+    0,48 ailleurs (11 cibles seulement).
+  - En semaine, 0,50 contre 0,29.
+
+**Conclusion.**
+
+- **Critère de la règle (6c) : non atteint sur le week-end**, la fenêtre de référence
+  fixée par le plan.
+  - **Question 1** : elle se prédit bien (0,69, IC > 0,5).
+  - **Question 2** : la règle fait *moins bien* que « toujours E1 ». E2 n'est meilleure
+    que dans 17 % des cas, et un arbre à classes équilibrées la choisit trop souvent.
+  - **Conséquence** : sur le week-end, une règle fixe suffit, comme le prévoyait la parade.
+- **Sur les jours ouvrés, la règle bat E1** de 0,29 à 0,35 log-odds, pour les deux modèles.
+  E2 y est meilleure une fois sur deux. L'arbre utile dépend donc du graphe et du modèle.
+- **Le transfert d'une fenêtre à l'autre** est partiel.
+  - « Citer la structure ? » se transfère (0,68).
+  - « Voisins ou chemins ? » ne se transfère pas (+0,01, IC contenant 0).
+- **Guider vers la fidélité coûte de la justesse, encore.** Partout, la règle retrouve
+  moins le motif que E1 (−0,12 à −0,19 de rappel). Choisir les chemins quand ils sont plus
+  fidèles éloigne du motif.
+- **Q5.**
+  - **On peut prédire, sans appel au modèle, si une explication structurelle a un sens :**
+    le contexte incrimine-t-il ? Exactitude de 0,68 à 0,77, transférable. Cette mesure ne
+    coûte d'ailleurs qu'un appel au modèle.
+  - **Choisir entre voisins et chemins** ne vaut que localement, et toujours au détriment
+    de la justesse.
+  - **Recommandation pour un analyste :**
+    - montrer les attributs décisifs (G*) ;
+    - y joindre le voisinage récent (E1) seulement si le contexte incrimine ;
+    - le signaler « non unique » quand une alternative existe.
+
+**Décisions pour la suite.**
+- **Fin des expériences.** Les résultats sont gelés pour l'article : expérience 4
+  (structure) et expérience 5 (guidage).
+- **Rédaction** : état de l'art, protocole et résultats des expériences 1 à 5.

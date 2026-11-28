@@ -97,6 +97,9 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/iter3.yaml` | Modèles de prédiction M0, M1 et M2 sur les données de `iter2`, trois graines | voir ci-dessous |
 | `configs/iter4.yaml` | Explications E0 à E5 de M1 et M2, fidélité, justesse et stabilité | voir ci-dessous |
 | `configs/iter5.yaml` | Explication guidée (unités nommées, attributs, absences) et budget k | voir ci-dessous |
+| `configs/iter6a.yaml` | Toute la chaîne rejouée sur la fenêtre des jours ouvrés (5 au 7 septembre) | voir ci-dessous |
+| `configs/iter6b.yaml` | Leurres locaux autour des cibles, modèles figés ; redondance des explications | voir ci-dessous |
+| `configs/iter6c.yaml` | Règle de guidage apprise sur les descripteurs locaux | voir ci-dessous |
 
 Itération 3, après `prepare.py --config configs/iter2.yaml` :
 
@@ -158,6 +161,45 @@ uv run --locked python scripts/budget_report.py --config configs/iter5.yaml   # 
   `units`, `attributes` et `absences`.
 - `budget_report.py` écrit les tableaux (`outputs/iter5/explanations.md`) et les figures
   de l'article (`outputs/iter5/figures/`).
+
+Itération 6, trois tâches indépendantes. La boucle d'explication est commune
+(`src/xai_aml/explain_run.py`).
+
+```bash
+# 6a : la fenêtre des jours ouvrés, de la préparation aux explications (environ 2 h)
+uv run --locked python scripts/prepare.py --config configs/iter6a.yaml
+uv run --locked python scripts/features.py --config configs/iter6a.yaml
+uv run --locked python scripts/rules.py --config configs/iter6a.yaml
+uv run --locked python scripts/train_gbm.py --config configs/iter6a.yaml
+for seed in 42 43 44; do
+  uv run --locked python scripts/train.py --config configs/iter6a.yaml --seed $seed
+done
+uv run --locked python scripts/compare_models.py --config configs/iter6a.yaml
+uv run --locked python scripts/explain_budget.py --config configs/iter6a.yaml
+uv run --locked python scripts/budget_report.py --config configs/iter6a.yaml
+uv run --locked python scripts/structure_report.py --part 6a   # comparaison des fenêtres
+
+# 6b : leurres locaux, modèles de l'itération 5 figés (environ 15 min)
+uv run --locked python scripts/perturb_structure.py --config configs/iter6b.yaml
+uv run --locked python scripts/structure_report.py --part 6b
+
+# 6c : règle de guidage (après les itérations 4, 5 et 6a)
+uv run --locked python scripts/guidance_rule.py --config configs/iter6c.yaml
+```
+
+- 6a choisit les modèles expliqués sur la seule AP de validation (`select:
+  best_validation_ap`).
+- 6b ajoute, autour de chaque cible, des chemins alternatifs (chaînes amont, cycles) ou un
+  témoin de bruit, sans toucher les comptes des cibles (`src/xai_aml/decoys.py`).
+  - Chaque niveau a sa petite base Neo4j, `<dataset>-6b-<sorte>-<niveau>`, où les leurres
+    portent l'étiquette `:Decoy`.
+  - Le script vérifie qu'au niveau 0, cette base redonne les descripteurs de la base
+    complète et les explications de l'itération 5.
+  - La redondance : `redundancy_check` cherche une seconde explication disjointe de
+    G-structure.
+- 6c apprend deux arbres de profondeur 3 au plus (`src/xai_aml/guidance.py`) :
+  - citer la structure ? (le contexte incrimine-t-il ?) ;
+  - voisins ou chemins ?
 
 ## Vérifications
 
@@ -279,6 +321,38 @@ RETURN e.model AS modele, count(*) AS n,
        round(avg(CASE WHEN 'format' IN coalesce(e.attributes, []) THEN 1.0 ELSE 0.0 END), 2)
          AS avec_format
 ORDER BY modele;
+```
+
+Une explication G-structure qui cite des leurres (itération 6b, chemins à 100 %) :
+
+```cypher
+MATCH (e:Explanation {run: 'iter6b-chemins-100', strategy: 'G-structure'})
+      -[:INCLUDES]->(:Decoy)
+WITH DISTINCT e LIMIT 1
+MATCH (e)-[:EXPLAINS]->(t:Transaction), (u:Account)-[s0:SENT]->(t)-[r0:TO]->(v:Account)
+MATCH (e)-[i:INCLUDES]->(x:Transaction), (a:Account)-[s:SENT]->(x)-[r:TO]->(b:Account)
+RETURN e.model AS modele, labels(x) AS etiquettes, e, t, u, s0, r0, v, i, x, a, s, r, b;
+```
+
+Part des explications qui citent au moins un leurre, par niveau et par stratégie :
+
+```cypher
+MATCH (e:Explanation)
+WHERE e.run STARTS WITH 'iter6b-' AND e.strategy IN ['E1', 'E2', 'E3', 'G-structure']
+RETURN e.decoy_kind AS sorte, e.decoy_level AS niveau, e.strategy AS strategie,
+       round(avg(CASE WHEN EXISTS { (e)-[:INCLUDES]->(:Decoy) } THEN 1.0 ELSE 0.0 END), 2)
+         AS cite_un_leurre
+ORDER BY sorte, niveau, strategie;
+```
+
+Les deux fenêtres comparées (itération 6a) :
+
+```cypher
+MATCH (d:Dataset) WHERE d.id IN ['ccc478f125007695', '829eb4632a0644aa']
+RETURN d.id AS fenetre,
+       COUNT { (t:Transaction {dataset_id: d.id}) } AS transactions,
+       COUNT { (a:Account {dataset_id: d.id}) } AS comptes,
+       COUNT { (p:Pattern {dataset_id: d.id}) } AS tentatives;
 ```
 
 ## Périmètre et suite
