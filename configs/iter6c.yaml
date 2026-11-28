@@ -3,8 +3,10 @@
 # ouvrés (6a). Protocole fixé avant tout résultat.
 seed: 42
 sources:
+  # Week-end : le score sans contexte vient de l'itération 4 (même modèles, même cohorte).
   week-end: {explanations: outputs/iter5/explanations.parquet,
-             descriptors: outputs/iter3/descriptors.parquet}
+             descriptors: outputs/iter3/descriptors.parquet,
+             target_only: outputs/iter4/explanations.parquet}
   jours ouvrés: {explanations: outputs/iter6a/explanations.parquet,
                  descriptors: outputs/iter6a/descriptors.parquet}
 train_on: week-end
