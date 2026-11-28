@@ -2,6 +2,9 @@
 # stratégies de l'itération 4, données de l'itération 2). Protocole fixé avant tout
 # résultat.
 seed: 42
+# Nom des explications dans Neo4j ; non-régression contre l'itération 4 (k = 5).
+run: iter5
+regression: outputs/iter4/explanations.parquet
 data:
   processed: data/processed/iter2
   patterns: data/processed/iter2/patterns.parquet

@@ -3,7 +3,8 @@ import uuid
 import numpy as np
 import pytest
 
-from xai_aml.explainers.guided import Candidate, best_singles, candidates, guided_explanation
+from xai_aml.explainers.guided import (Candidate, best_singles, candidates, guided_explanation,
+                                       redundancy_check)
 from xai_aml.explainers.units import Contradiction, cypher_units, reference_units
 from xai_aml.explanation_quality import Elements
 from xai_aml.neo4j_store import Neo4jStore
@@ -110,3 +111,46 @@ def test_candidates_list_named_units_before_single_transactions():
     complete = candidates(None, units, groups, local, [3], "G-complète")
     assert [c.name for c in complete if c.kind in ("attribut", "absence")] == [
         "heure", "format", "relation nouvelle", "destinataire sans passé"]
+
+
+class AlternativeScorer:
+    """log-odds = 3 si t1 ou t2 est présente (deux raisons interchangeables), sinon 0 ;
+    avec `single`, seule t1 compte."""
+
+    def __init__(self, single=False):
+        self.single = single
+
+    def score_worlds(self, context, worlds):
+        logit = []
+        for w in worlds:
+            keep = np.ones(context.num_edges, bool) if w.keep is None else w.keep
+            logit.append(3.0 * bool(keep[1] if self.single else keep[1] or keep[2]))
+        logit = np.array(logit)
+        return logit / 10, logit
+
+
+def test_redundancy_flags_interchangeable_reasons(context):
+    groups = {"heure": np.array([0])}
+    donors = np.zeros((1, 6))
+    options = [Candidate(f"transaction {i}", "transaction", Elements((i,))) for i in (1, 2, 3)]
+
+    def check(scorer, budget):
+        first = guided_explanation(scorer, context, options, budget, groups, donors,
+                                   lambda *a: [], "G-structure")[0]
+        return first, redundancy_check(scorer, context, options, budget, groups, donors, donors,
+                                       lambda *a: [], first, 0.9)
+
+    # Budget 1 : t1 suffit, et t2, disjointe, fait aussi bien. Chacune a J = 0 (retirer
+    # l'une ne change rien), mais toutes deux améliorent J(∅) = −3 de 3.
+    first, found = check(AlternativeScorer(), 1)
+    assert first == Elements((1,)) and found["second"] == Elements((2,))
+    assert found["empty_gain_fixed"] == pytest.approx(-3.0)
+    assert found["redundancy_ratio"] == pytest.approx(1.0) and found["non_unique"]
+    # Retirer les deux à la fois rend la raison nécessaire.
+    assert found["union_fid_plus_logit"] == pytest.approx(3.0)
+    # Budget 2 : l'explication contient déjà les deux raisons ; il ne reste rien.
+    first, found = check(AlternativeScorer(), 2)
+    assert first == Elements((1, 2)) and not found["non_unique"]
+    # Une seule raison : la seconde recherche ne trouve rien d'utile.
+    first, found = check(AlternativeScorer(single=True), 1)
+    assert first == Elements((1,)) and found["second"].size == 0 and not found["non_unique"]

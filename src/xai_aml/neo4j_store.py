@@ -129,14 +129,29 @@ class Neo4jStore:
             """, rows=rows.iloc[start:start + batch_size].to_dict("records"),
                        dataset=dataset_id)
 
-    def fetch_transactions(self, dataset_id):
-        """Export reconstruit depuis la structure : comptes et banques viennent des nœuds."""
-        rows = self.query("""
-            MATCH (u:Account)-[:SENT]->(t:Transaction {dataset_id: $dataset})-[:TO]->(v:Account)
-            RETURN t {.*, source: u.uid, target: v.uid, from_bank: u.bank,
-                      from_account: u.account, to_bank: v.bank, to_account: v.account} AS row
-            ORDER BY t.timestamp, t.source_row
-        """, dataset=dataset_id)
+    def fetch_transactions(self, dataset_id, chunk_seconds=6 * 3600):
+        """Export reconstruit depuis la structure : comptes et banques viennent des nœuds.
+
+        Lu par tranches de temps disjointes et croissantes (index sur `timestamp`) : l'ordre
+        global (minute, ligne source) est celui d'une seule requête, sans trier en mémoire
+        tout le jeu, ce qui dépassait le tas de Neo4j au-delà de 900 000 transactions.
+        """
+        bounds = self.query("""
+            MATCH (t:Transaction {dataset_id: $dataset})
+            RETURN min(t.timestamp) AS first, max(t.timestamp) AS last
+        """, dataset=dataset_id)[0]
+        rows = []
+        if bounds["first"] is not None:
+            for start in range(bounds["first"], bounds["last"] + 1, chunk_seconds):
+                rows += self.query("""
+                    MATCH (t:Transaction {dataset_id: $dataset})
+                    WHERE $start <= t.timestamp < $stop
+                    MATCH (u:Account)-[:SENT]->(t)-[:TO]->(v:Account)
+                    RETURN t {.*, source: u.uid, target: v.uid, from_bank: u.bank,
+                              from_account: u.account, to_bank: v.bank,
+                              to_account: v.account} AS row
+                    ORDER BY t.timestamp, t.source_row
+                """, dataset=dataset_id, start=start, stop=start + chunk_seconds)
         return pd.DataFrame([r["row"] for r in rows])[CANONICAL]
 
     def import_patterns(self, records):

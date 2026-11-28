@@ -1,7 +1,8 @@
 import pandas as pd
 import torch
 
-from xai_aml.data import ContextIndex, build_graphs, collate_contexts, validate_frame
+from xai_aml.data import (ContextIndex, build_graphs, build_test_graph, collate_contexts,
+                          validate_frame)
 
 
 def test_parallel_transactions_are_distinct(transactions):
@@ -50,3 +51,17 @@ def test_duplicate_ids_rejected(transactions):
     import pytest
     with pytest.raises(ValueError, match="dupliqués"):
         validate_frame(pd.concat([transactions, transactions.iloc[:1]], ignore_index=True))
+
+
+def test_frozen_encoder_rebuilds_the_test_graph(transactions):
+    for temporal in ("strict", "retrospective"):
+        graphs, encoder = build_graphs(transactions, temporal)
+        rebuilt = build_test_graph(transactions, encoder, temporal)
+        expected = graphs["test"]
+        for key in ("x", "edge_index", "edge_attr", "y", "timestamps", "target_indices"):
+            assert torch.equal(rebuilt[key], expected[key]), key
+        assert rebuilt.tx_ids == expected.tx_ids and rebuilt.account_ids == expected.account_ids
+    # L'encodeur n'est pas réajusté : une transaction ajoutée garde la normalisation du train.
+    extra = transactions.iloc[[3]].assign(tx_id="fixture:extra", amount_received=1e6)
+    rebuilt = build_test_graph(pd.concat([transactions, extra]), encoder, "strict")
+    assert torch.equal(rebuilt.edge_attr[:4, 1], graphs["test"].edge_attr[:, 1])

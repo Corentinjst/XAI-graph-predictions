@@ -253,6 +253,26 @@ def build_graphs(df, temporal="retrospective"):
     return graphs, {**encoder, "feature_names": names}
 
 
+def build_test_graph(df, encoder, temporal="strict"):
+    """Graphe de test (toutes les transactions) avec un encodeur figé, jamais réajusté.
+
+    Sert au régime « modèle figé » : un graphe perturbé est encodé exactement comme le
+    graphe d'origine, ports recalculés selon la même règle temporelle.
+    """
+    part = df.reset_index(drop=True)
+    edge_index, accounts, ports = graph_structure(part, temporal)
+    edge_attr, _ = encode_features(part, ports, encoder)
+    graph = Data(
+        x=torch.ones(len(accounts), 1), edge_index=edge_index, edge_attr=edge_attr,
+        y=torch.tensor(part.label.to_numpy(), dtype=torch.long),
+        timestamps=torch.tensor(part.timestamp.to_numpy(), dtype=torch.long),
+        target_indices=torch.tensor(np.flatnonzero(part.split.eq("test"))),
+        tx_ids=part.tx_id.tolist(), account_ids=accounts,
+    )
+    graph.validate(raise_on_error=True)
+    return graph
+
+
 @dataclass
 class ContextIndex:
     """Voisinage exact à L sauts ; les gros cas sont signalés, jamais tronqués.

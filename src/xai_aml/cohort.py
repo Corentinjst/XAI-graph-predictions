@@ -1,12 +1,15 @@
 """Cohorte expliquée et ingrédients partagés par les expériences d'explication.
 
-- `load_predictions` : prédictions de l'itération 3, seuil choisi sur la validation de
+- `resolve_models` : exécution de meilleure AP de validation, quand la configuration ne
+  fixe pas l'exécution à expliquer ;
+- `load_predictions` : prédictions des modèles, seuil choisi sur la validation de
   l'ensemble commun (cibles dont M2 construit le contexte) ;
 - `choose_cohort` : tous les blanchiments du test et des fausses alertes de chaque modèle ;
 - `train_pg` : PGExplainer entraîné sur des contextes de train, détecteur figé ;
 - `pattern_index` : type de motif et partenaires de motif de chaque transaction.
 """
 
+import json
 import time
 
 import numpy as np
@@ -17,6 +20,19 @@ from xai_aml.evaluation import choose_threshold
 from xai_aml.explainers.pg_explainer import TransactionPGExplainer
 
 SPLITS = ("validation", "test")
+
+
+def resolve_models(config):
+    """Pour une famille marquée `select: best_validation_ap`, fixe `run` à l'exécution de
+    meilleure AP de validation dans `models.json` (le test n'est pas regardé)."""
+    for spec in config["models"].values():
+        if spec.get("select") != "best_validation_ap" or "run" in spec:
+            continue
+        report = json.loads((ROOT / config["output"] / "models.json").read_text())
+        runs = report["results"][spec["family"]]
+        best = max(sorted(runs), key=lambda r: runs[r]["validation_average_precision"])
+        spec["run"] = f"{spec['runs']}/{best}"
+    return config
 
 
 def load_predictions(config):
