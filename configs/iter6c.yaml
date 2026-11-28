@@ -1,0 +1,22 @@
+# Itération 6c : règle de guidage. Deux arbres de décision peu profonds par modèle, appris
+# sur les explications de l'itération 5 (week-end) et transférés à la fenêtre des jours
+# ouvrés (6a). Protocole fixé avant tout résultat.
+seed: 42
+sources:
+  week-end: {explanations: outputs/iter5/explanations.parquet,
+             descriptors: outputs/iter3/descriptors.parquet}
+  jours ouvrés: {explanations: outputs/iter6a/explanations.parquet,
+                 descriptors: outputs/iter6a/descriptors.parquet}
+train_on: week-end
+rule:
+  # Variables disponibles à la prédiction : les 13 descripteurs stricts, la taille du
+  # contexte et les drapeaux d'absence. Ni attributs, ni score, ni label, ni motif.
+  budget: 5
+  max_depth: 3
+  min_samples_leaf: 10
+  class_weight: balanced
+  # Validation croisée répétée : chaque cible reçoit la moyenne de ses résultats hors pli.
+  folds: 2
+  repeats: 25
+  bootstrap: 1000
+output: outputs/iter6c
