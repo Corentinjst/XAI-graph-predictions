@@ -16,15 +16,15 @@ import numpy as np
 import pandas as pd
 import torch
 
+from xai_aml.cohort import choose_cohort, load_predictions, pattern_index, train_pg
 from xai_aml.common import ROOT, load_config, seed_everything, state_fingerprint, write_json
 from xai_aml.data import ContextIndex, check_temporal, drop_edges
 from xai_aml.descriptors import DESCRIPTORS
-from xai_aml.evaluation import choose_threshold
 from xai_aml.explainers.attributes import (GROUPS, attribute_groups, donor_rows, keep_only,
                                            rank_groups)
 from xai_aml.explainers.cypher import (NEIGHBOURS, PATH_KINDS, PATHS, cypher_candidates,
                                        reference_neighbours, reference_paths)
-from xai_aml.explainers.pg_explainer import TransactionPGExplainer, topk_context
+from xai_aml.explainers.pg_explainer import topk_context
 from xai_aml.explanation_quality import (characterization, decision, fidelity, jaccard,
                                          perturbation, shape)
 from xai_aml.model import load_model
@@ -32,74 +32,6 @@ from xai_aml.neo4j_store import CORRECTNESS_QUERY, Neo4jStore
 from xai_aml.scorers import M1Scorer, M2Scorer
 
 RUN = "iter4"
-SPLITS = ("validation", "test")
-
-
-def load_predictions(config):
-    """Prédictions de l'itération 3, seuil de validation sur l'ensemble commun (M2)."""
-    runs = {name: {split: pd.read_csv(ROOT / spec["run"] / f"{split}_predictions.csv")
-                   for split in SPLITS} for name, spec in config["models"].items()}
-    m2 = next(n for n, spec in config["models"].items() if spec["kind"] == "m2")
-    common = {split: set(runs[m2][split].tx_id) for split in SPLITS}
-    thresholds, scores = {}, {}
-    for name, run in runs.items():
-        parts = {s: run[s][run[s].tx_id.isin(common[s])] for s in SPLITS}
-        thresholds[name] = choose_threshold(parts["validation"].label, parts["validation"].score)
-        scores[name] = dict(zip(parts["test"].tx_id, parts["test"].score))
-    return runs[m2]["test"], thresholds, scores
-
-
-def choose_cohort(test, thresholds, scores, count, seed):
-    positives = test[test.label == 1].tx_id.tolist()
-    rng = np.random.default_rng(seed)
-    alerts = {}
-    for name, threshold in thresholds.items():
-        licit = [t for t in test[test.label == 0].tx_id if scores[name][t] >= threshold]
-        alerts[name] = sorted(rng.choice(licit, min(count, len(licit)), replace=False).tolist())
-    return positives, alerts
-
-
-def train_pg(model, index, train_indices, cfg, seed, device):
-    """PGExplainer sur des contextes de train (moitié positifs) ; M2 reste figé."""
-    rng = np.random.default_rng(seed)
-    labels = index.graph.y.numpy()
-    order = rng.permutation(np.asarray(train_indices))
-    half = cfg["training_cases"] // 2
-    cases = []
-    for label in (1, 0):
-        for i in order[labels[order] == label]:
-            context = index.context(int(i))
-            if context is not None and context.num_edges >= 2:
-                cases.append(context.to(device))
-            if len(cases) == half * (2 - label):
-                break
-    explainers, report = {}, {}
-    for pg_seed in cfg["seeds"]:
-        seed_everything(pg_seed)
-        explainer = TransactionPGExplainer(cfg["epochs"], cfg["learning_rate"],
-                                           cfg["edge_size"], cfg["edge_entropy"]).to(device)
-        order_rng = np.random.default_rng(pg_seed)
-        started, history = time.perf_counter(), []
-        for epoch in range(cfg["epochs"]):
-            losses = [explainer.fit_step(epoch, model, cases[i])
-                      for i in order_rng.permutation(len(cases))]
-            history.append(float(np.mean(losses)))
-        explainers[pg_seed] = explainer
-        report[pg_seed] = {"seconds": time.perf_counter() - started, "loss": history,
-                           "cases": len(cases), "fingerprint": state_fingerprint(explainer)}
-    return explainers, report
-
-
-def pattern_index(path, tx_ids, timestamps):
-    """Type de motif et partenaires de motif (toutes tentatives) de chaque transaction."""
-    patterns = pd.read_parquet(path)
-    members = patterns.groupby("attempt").tx_id.apply(set).to_dict()
-    kinds = patterns.drop_duplicates("tx_id").set_index("tx_id").pattern_type.to_dict()
-    mates = {tx: set().union(*(members[a] for a in attempts)) - {tx}
-             for tx, attempts in patterns.groupby("tx_id").attempt.apply(set).items()}
-    time_of = dict(zip(tx_ids, timestamps))
-    prior = {tx: {m for m in found if time_of[m] < time_of[tx]} for tx, found in mates.items()}
-    return kinds, mates, prior
 
 
 def main():
