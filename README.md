@@ -96,6 +96,7 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/iter2.yaml` | Fenêtre retenue, protocole strict ; descripteurs du voisinage local calculés en Cypher | `prepare.py`, `descriptors.py` |
 | `configs/iter3.yaml` | Modèles de prédiction M0, M1 et M2 sur les données de `iter2`, trois graines | voir ci-dessous |
 | `configs/iter4.yaml` | Explications E0 à E5 de M1 et M2, fidélité, justesse et stabilité | voir ci-dessous |
+| `configs/iter5.yaml` | Explication guidée (unités nommées, attributs, absences) et budget k | voir ci-dessous |
 
 Itération 3, après `prepare.py --config configs/iter2.yaml` :
 
@@ -133,6 +134,30 @@ uv run --locked python scripts/explanation_report.py --config configs/iter4.yaml
   - la justesse calculée en Cypher est égale à celle calculée en Python.
 - Les explications sont enregistrées dans Neo4j, avec les propriétés `run: 'iter4'`,
   `model` et `strategy`.
+
+Itération 5, après l'itération 4 :
+
+```bash
+uv run --locked python scripts/explain_budget.py --config configs/iter5.yaml  # budgets et guidage
+uv run --locked python scripts/budget_report.py --config configs/iter5.yaml   # tableaux et figures
+```
+
+- `explain_budget.py` reprend la cohorte de l'itération 4 et fait varier le budget k
+  (1, 3, 5, 10, 20 éléments).
+- Un élément est une transaction, un groupe d'attributs de la cible ou une propriété
+  d'absence (relation nouvelle, émetteur ou destinataire sans passé). Une absence est
+  contredite par une transaction antérieure fictive.
+- La méthode guidée (`src/xai_aml/explainers/guided.py`) choisit par une recherche
+  gloutonne :
+  - des unités nommées, extraites en Cypher (`src/xai_aml/explainers/units.py`) :
+    éventails, virements reçus ou émis, parallèles, cycles, chaînes amont ;
+  - des transactions isolées ;
+  - pour la variante complète, des attributs et des absences.
+- Le script vérifie qu'à k = 5, E1, E2 et E3 redonnent les fidélités de l'itération 4.
+- Les explications à k = 5 et G* sont enregistrées avec `run: 'iter5'`, et les propriétés
+  `units`, `attributes` et `absences`.
+- `budget_report.py` écrit les tableaux (`outputs/iter5/explanations.md`) et les figures
+  de l'article (`outputs/iter5/figures/`).
 
 ## Vérifications
 
@@ -230,6 +255,30 @@ WHERE size > 0
 RETURN e.model AS modele, e.strategy AS strategie, count(*) AS n,
        round(avg(toFloat(hits) / size), 2) AS precision
 ORDER BY modele, strategie;
+```
+
+Une explication guidée G* (itération 5) qui mêle attribut, propriété d'absence et unité
+nommée. Les éléments sans transaction sont des propriétés du nœud `Explanation` :
+
+```cypher
+MATCH (e:Explanation {run: 'iter5', strategy: 'G*'})-[:EXPLAINS]->(t:Transaction)
+WHERE e.attributes IS NOT NULL AND e.absences IS NOT NULL AND EXISTS { (e)-[:INCLUDES]->() }
+WITH e, t ORDER BY t.tx_id LIMIT 1
+MATCH (u:Account)-[s0:SENT]->(t)-[r0:TO]->(v:Account)
+MATCH (e)-[i:INCLUDES]->(x:Transaction), (a:Account)-[s:SENT]->(x)-[r:TO]->(b:Account)
+RETURN e.units AS unites, e.attributes AS attributs, e.absences AS absences,
+       e, t, u, s0, r0, v, i, x, a, s, r, b;
+```
+
+Part des explications G* qui citent le format de paiement, par modèle :
+
+```cypher
+MATCH (e:Explanation {run: 'iter5', strategy: 'G*'})
+RETURN e.model AS modele, count(*) AS n,
+       round(avg(size(coalesce(e.units, []))), 1) AS unites_choisies,
+       round(avg(CASE WHEN 'format' IN coalesce(e.attributes, []) THEN 1.0 ELSE 0.0 END), 2)
+         AS avec_format
+ORDER BY modele;
 ```
 
 ## Périmètre et suite

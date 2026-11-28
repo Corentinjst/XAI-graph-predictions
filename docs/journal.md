@@ -771,3 +771,180 @@ licites.
 - **Résultats de E3.** Ils seront rapportés sur les deux graines, et non sur la seule
   graine principale.
 - **Budget k.** On le fait varier (5b) en gardant la même cohorte et les mêmes témoins.
+
+## Guider l'explication — 28 novembre 2026
+
+**Question.** Une recherche guidée par la fidélité, sur des unités nommées, fait-elle
+mieux que les stratégies fixes à budget égal (H5, §8) ? Quelle taille faut-il, et à quel
+coût (§6, Q4) ?
+
+**Changement.** Modèles, cohorte et sens du retrait sont ceux de l'itération 4. Deux
+choses changent, chacune mesurée à part :
+
+- **le budget k**, de 1 à 20 éléments ;
+- **la méthode guidée** : une recherche gloutonne qui ajoute à chaque pas l'élément qui
+  augmente le plus le gain J = Fid+ − Fid− (log-odds).
+
+Le protocole est fixé dans `configs/iter5.yaml`, commité avant les résultats.
+
+- **Éléments.** Une explication peut combiner trois types d'éléments, chacun défini par
+  ce qu'on fait pour le défaire (nécessité) et pour ne garder que lui (suffisance) :
+  - **une transaction** : on la retire, ou on ne garde qu'elle ;
+  - **un groupe d'attributs** de la cible : on le remplace par les valeurs d'un donneur
+    de train ; s'il n'est pas cité, il est remplacé dans le test de suffisance ;
+  - **une propriété d'absence** (relation nouvelle, émetteur sans passé, destinataire
+    sans passé) : on la contredit en ajoutant une transaction antérieure fictive, datée
+    de t − 12 min (côté émetteur) ou t − 10 min (côté destinataire). Ce sont les délais
+    médians mesurés sur le train.
+- **Unités nommées**, extraites en Cypher (`UNITS`) et vérifiées en Python :
+  - éventail sortant de u ;
+  - virements reçus par u ;
+  - éventail entrant vers v ;
+  - virements émis par v ;
+  - virements parallèles u→v ;
+  - les cycles et les chaînes amont de E2.
+- **Deux variantes de la méthode guidée** :
+  - **G-structure** : transactions et unités seulement, Fid− à attributs fixes. Elle se
+    compare à E0–E3 et mesure l'effet de la recherche.
+  - **G-complète** : ajoute attributs et absences, Fid− complète. Elle se compare à E5 et
+    à la règle fixe **E1+E5** (meilleur attribut et voisins récents), et mesure l'effet des
+    éléments plus riches.
+  - **G\*** : G-complète, arrêtée dès que l'explication seule garde 90 % du score (règle
+    du cadrage), au plus 20 éléments.
+- **Donneurs.** La recherche utilise 10 lignes de train ; l'évaluation, 10 autres. La
+  méthode guidée optimise J : son avantage n'est crédible que s'il tient avec des
+  donneurs qu'elle n'a pas vus.
+
+```bash
+uv run --locked python scripts/explain_budget.py --config configs/iter5.yaml
+uv run --locked python scripts/budget_report.py --config configs/iter5.yaml
+```
+
+**Mesures** (`outputs/iter5/explanations.md`, figures dans `outputs/iter5/figures/`). Les
+97 blanchiments dont le contexte a plus de 5 candidats, à k = 5. La justesse porte sur les
+56 qui ont un partenaire de motif visible. E3 est la moyenne de ses deux graines.
+
+| Modèle | Stratégie | J à attributs fixes | J complet | Éléments | Rappel du motif | Précision | Temps (ms) | Jaccard sous perturbation |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| M2 | E1 voisinage | −0,23 | −12,05 | 4,6 | **0,49** | 0,45 | 0,03 | 1 |
+| M2 | E3 PGExplainer | 1,80 | −9,98 | 5,0 | 0,30 | 0,22 | 0,4 | 0,89 |
+| M2 | G-structure | **3,29** | −8,82 | 3,8 | 0,21 | 0,22 | 23 | 0,87 |
+| M2 | E5 attributs | 14,05 | 14,05 | 5,0 | — | — | 3 | 1 |
+| M2 | E1+E5 | 8,79 | 6,66 | 4,8 | 0,40 | 0,44 | 3 | 1 |
+| M2 | G-complète | 19,44 | **19,23** | 5,0 | 0,00 | 0,06 | 112 | 0,98 |
+| M2 | G* (taille libre) | 15,67 | 14,20 | 2,6 | 0,09 | 0,40 | 55 | 0,97 |
+| M1 | E1 voisinage | 0,81 | −8,46 | 4,6 | **0,49** | 0,45 | 0,03 | 1 |
+| M1 | G-structure | **1,89** | −7,80 | 3,3 | 0,37 | 0,42 | 28 | 0,95 |
+| M1 | E5 attributs | 8,22 | 8,22 | 5,0 | — | — | 7 | 1 |
+| M1 | E1+E5 | 7,90 | 6,08 | 4,8 | 0,40 | 0,44 | 7 | 1 |
+| M1 | G-complète | 11,96 | **12,45** | 5,0 | 0,15 | 0,40 | 51 | 0,97 |
+| M1 | G* (taille libre) | 9,50 | 9,62 | 2,9 | 0,04 | 0,33 | 37 | 0,98 |
+
+**J complet selon k** (même strate) :
+
+| Modèle | Stratégie | k = 1 | k = 3 | k = 5 | k = 10 | k = 20 |
+|---|---|---:|---:|---:|---:|---:|
+| M2 | E1+E5 | 9,31 | 8,01 | 6,66 | 4,32 | 2,84 |
+| M2 | G-complète | 9,34 | 17,83 | 19,23 | 19,71 | 19,78 |
+| M1 | E1+E5 | 5,49 | 6,04 | 6,08 | 5,45 | 4,88 |
+| M1 | G-complète | 5,46 | 10,69 | 12,45 | 13,28 | 13,62 |
+
+À attributs fixes, pour M2, J de E1 baisse de 2,01 à −2,74 quand k passe de 1 à 20. Plus
+on cite de contexte, plus on cite ce qui joue à décharge.
+
+**Jalon J5** (k = 5, différence appariée, IC à 95 % par bootstrap) :
+
+| Modèle | Comparaison | Différence de J | IC à 95 % | Temps médian |
+|---|---|---:|---|---:|
+| M2 | G-complète − E1+E5 | +12,57 | [11,46 ; 13,69] | 79 ms |
+| M1 | G-complète − E1+E5 | +6,37 | [5,85 ; 6,84] | 42 ms |
+| M2 | G-structure − E3 | +1,50 | [1,13 ; 1,92] | 11 ms |
+| M1 | G-structure − E1 | +1,07 | [0,72 ; 1,50] | 21 ms |
+
+**G\* : taille nécessaire et éléments choisis.**
+
+| Modèle | Cibles | Éléments (médiane) | ≤ 3 éléments | Avec le format | Avec une absence | Avec une unité nommée |
+|---|---|---:|---:|---:|---:|---:|
+| M2 | blanchiments détectés (25) | 2 | 84 % | 100 % | 44 % | 8 % |
+| M2 | blanchiments manqués (118) | 2 | 88 % | 93 % | 31 % | 4 % |
+| M2 | fausses alertes (50) | 2 | 96 % | 100 % | 46 % | 4 % |
+| M1 | blanchiments détectés (32) | 2 | 100 % | 100 % | 38 % | 0 % |
+| M1 | blanchiments manqués (111) | 3 | 74 % | 98 % | 63 % | 10 % |
+| M1 | fausses alertes (50) | 3 | 98 % | 100 % | 74 % | 2 % |
+
+**Ce que G\* choisit**, en dehors du format :
+- **M1** : le montant (71 à 96 % des blanchiments selon le groupe de motifs) et la
+  relation nouvelle. Celle-ci est choisie pour 12 % des FAN-OUT, contre 78 % des
+  blanchiments hors motif.
+- **M2** : les ports (35 à 52 % selon le groupe, 85 % pour GATHER-SCATTER) et la relation
+  nouvelle (9 à 56 % selon le type).
+- **Rarement de la structure** : les cycles et les chaînes ne sont presque jamais
+  choisis.
+
+**Au seuil de décision** (blanchiments détectés, contexte > 5) :
+- **Garder 90 % du score ne garde pas l'alerte.** G* atteint cette suffisance dans 98 à
+  100 % des cas, mais 90 % d'un score de 0,99 reste sous les seuils (0,988 et 0,996).
+- **G-complète à k = 5** garde l'alerte avec ses seuls éléments dans 52 % (M2) et 83 %
+  (M1) des cas.
+- **Sans ses éléments**, l'alerte tombe toujours.
+
+**Coût.**
+- Cypher : 0,01 à 0,03 s par budget pour E1 et E2 sur les 242 cibles ; 0,02 s pour les
+  unités.
+- Méthode guidée :
+  - G-structure : 20 à 30 ms et 160 à 200 évaluations du modèle par explication ;
+  - G-complète : 20 à 200 ms et environ 2 000 évaluations.
+- Ordres de grandeur : la recherche coûte 3 à 4 ordres de grandeur de plus que E1 en
+  Cypher (0,03 ms), et 3 à 30 fois plus que E5 (3 à 7 ms).
+- L'expérience complète prend environ 6 min (339 s pour les explications et leurs mesures).
+- **Non-régression** : à k = 5, E1, E2 et E3 redonnent les fidélités de l'itération 4 sur
+  990 explications. La justesse Cypher est égale à Python sur 1 636 explications.
+
+**Conclusion.**
+
+- **Jalon J5 atteint**, avec une réserve : il mesure ce que la méthode optimise.
+  - **Résultat.** G-complète dépasse la règle fixe E1+E5 de 6 à 13 log-odds, avec des
+    donneurs d'évaluation qu'elle n'a pas vus. Elle prend moins de 0,1 s par explication.
+  - **Réserve.** J5 compare deux méthodes sur le critère même qu'optimise l'une d'elles.
+    Le résultat dit surtout que la recherche ne surapprend pas ses donneurs.
+- **Guider vers la fidélité, c'est guider vers les raccourcis** (Q2, H4).
+  - **Composition.** L'explication guidée la plus fidèle tient en 2 ou 3 éléments : le
+    format, puis le montant (M1) ou les ports (M2), souvent la relation nouvelle. Elle ne
+    contient presque aucune transaction.
+  - **Justesse.** Elle s'effondre : rappel du motif de 0,00 (M2) et 0,15 (M1) à k = 5,
+    contre 0,49 pour le simple voisinage E1.
+  - **Pertinence.** C'est une description fidèle de ce que les modèles ont appris de la
+    simulation, pas du blanchiment.
+- **Même en ne cherchant que dans la structure**, plus fidèle veut dire moins juste.
+  - **Fidélité.** G-structure bat E1 et E3 en J.
+  - **Justesse.** Elle retrouve moins le motif que E1 (rappel de 0,21 et 0,37 contre 0,49).
+  - **Bilan.** Le voisinage récent reste l'explication structurelle la plus juste.
+- **Compromis fidélité, taille et coût** (Q4).
+  - **Taille.** Pour les explications mixtes, l'essentiel est atteint en 3 à 5 éléments :
+    G-complète plafonne dès k = 5 pour M2, et ne gagne plus que 1,2 log-odds entre 5 et
+    20 pour M1. Au-delà, ajouter des voisins dégrade E1+E5.
+  - **Coût.** La recherche coûte 3 à 4 ordres de grandeur de plus que E1, mais reste sous
+    0,2 s.
+  - **M2.** À attributs fixes, citer davantage de contexte rend l'explication moins
+    fidèle, puisque ce contexte joue à décharge.
+- **Stabilité.** Les explications guidées sont stables sous perturbation (Jaccard de 0,87
+  à 0,98), plus que PGExplainer (0,89 sous perturbation, 0,53 entre graines à k = 5).
+- **Q5, peut-on guider ?** Oui, automatiquement et à faible coût, si le but est la
+  fidélité au modèle. Mais aucun critère disponible au moment de la prédiction ne guide
+  vers le vrai motif : la justesse n'est mesurable qu'avec la vérité terrain.
+- **Limites.**
+  - La transaction fictive qui contredit une absence est une hypothèse : un délai unique
+    et des attributs de donneurs.
+  - Les effectifs restent petits : 56 cas pour la justesse, 21 et 30 alertes justes.
+  - La fidélité robuste n'a pas été calculée.
+
+**Décisions pour la suite.**
+
+- **Itération 6, règle de guidage (6c).** On cherchera si les descripteurs locaux
+  prédisent quand une explication structurelle (E1 ou G-structure) est assez fidèle pour
+  être préférée à une explication par attributs. Ce serait un guidage qui ménage la
+  justesse.
+- **Indicateur de redondance (5c).** Il reste prévu après 6a. Il portera sur G-structure,
+  car G-complète ne contient presque pas de transactions.
+- **Pour l'article.** La méthode guidée, les courbes en k et le constat « fidèle = raccourci »
+  forment l'expérience 3 et la réponse à Q4 et Q5.
