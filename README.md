@@ -100,6 +100,8 @@ les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge 
 | `configs/iter6a.yaml` | Toute la chaîne rejouée sur la fenêtre des jours ouvrés (5 au 7 septembre) | voir ci-dessous |
 | `configs/iter6b.yaml` | Leurres locaux autour des cibles, modèles figés ; redondance des explications | voir ci-dessous |
 | `configs/iter6c.yaml` | Règle de guidage apprise sur les descripteurs locaux | voir ci-dessous |
+| `configs/iter7.yaml` | Robustesse : fidélité robuste (7a) et autres graines des modèles (7b) | voir ci-dessous |
+| `configs/iter7c_s43.yaml`, `configs/iter7c_s44.yaml` | Robustesse : nouveaux tirages des leurres de 6b (7c) | voir ci-dessous |
 
 Itération 3, après `prepare.py --config configs/iter2.yaml` :
 
@@ -200,6 +202,29 @@ uv run --locked python scripts/guidance_rule.py --config configs/iter6c.yaml
 - 6c apprend deux arbres de profondeur 3 au plus (`src/xai_aml/guidance.py`) :
   - citer la structure ? (le contexte incrimine-t-il ?) ;
   - voisins ou chemins ?
+
+Itération 7, robustesse des conclusions (après les itérations 5 et 6) :
+
+```bash
+uv run --locked python scripts/robust_fidelity.py --config configs/iter7.yaml     # 7a, ~3 min
+uv run --locked python scripts/explain_seeds.py --config configs/iter7.yaml       # 7b, ~5 min
+for s in 43 44; do
+  uv run --locked python scripts/perturb_structure.py --config configs/iter7c_s$s.yaml  # 7c
+done
+uv run --locked python scripts/robustness_report.py --config configs/iter7.yaml
+```
+
+- 7a : `robust_fidelity` (`src/xai_aml/explanation_quality.py`) suit Zheng et al.
+  (ICLR 2024).
+  - Chaque élément de l'explication est défait avec la probabilité α₁ = 0,1.
+  - Chaque autre transaction est gardée avec la probabilité α₂ = 0,9.
+  - Le script vérifie d'abord que la fidélité classique recalculée égale celle de
+    l'itération 5.
+- 7b : les explications de l'itération 5 refaites pour les autres graines des modèles.
+- 7c : deux nouveaux tirages de leurres, dans les petites bases `<dataset>-7c-s43-…` et
+  `<dataset>-7c-s44-…`.
+- `robustness_report.py` éprouve les conclusions C1 à C6 et écrit
+  `outputs/iter7/robustness.md`.
 
 ## Vérifications
 

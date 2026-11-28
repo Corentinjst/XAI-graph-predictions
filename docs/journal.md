@@ -1298,3 +1298,147 @@ uv run --locked python scripts/guidance_rule.py --config configs/iter6c.yaml
 - **Fin des expériences.** Les résultats sont gelés pour l'article : expérience 4
   (structure) et expérience 5 (guidage).
 - **Rédaction** : état de l'art, protocole et résultats des expériences 1 à 5.
+
+---
+
+## Éprouver les conclusions — 28 novembre 2026
+
+**Question.** Les conclusions des itérations 4 à 6 tiennent-elles dans trois cas :
+- quand on mesure la fidélité sans sortir de la distribution d'apprentissage ;
+- quand on change la graine des modèles ;
+- quand on refait le tirage des leurres ?
+
+Le cadrage annonçait la fidélité robuste comme la parade à son « piège principal » ; elle
+n'avait pas encore été calculée.
+
+**Changement.** Aucune nouvelle stratégie, aucune nouvelle donnée. Trois variantes, qui ne
+changent chacune qu'une chose (`configs/iter7.yaml`, `iter7c_s43.yaml` et `iter7c_s44.yaml`,
+commités avant toute exécution) :
+- **7a, la mesure.** On applique la fidélité robuste de Zheng et al. (ICLR 2024) aux
+  explications de l'itération 5, à k = 5 et pour G*.
+  - **Fid+ robuste** : chaque élément est défait avec la probabilité α₁ = 0,1.
+  - **Fid− robuste** : chaque autre transaction est gardée avec la probabilité α₂ = 0,9.
+    En version complète, chaque attribut non cité est en outre remplacé avec la
+    probabilité 0,1.
+  - On prend les réglages de l'article, et 50 tirages.
+  - **Témoin** : une explication aléatoire de même composition, perturbée de la même façon.
+  - Avec α₁ = 1 et α₂ = 0, on retrouve exactement la fidélité classique (test).
+- **7b, la graine des modèles.** On reprend les autres graines de l'itération 3 : 42 et 44
+  pour M2, 43 et 44 pour M1. Les explications sont refaites comme à l'itération 5.
+- **7c, le tirage des leurres.** Deux nouveaux tirages (graines 43 et 44), au seul niveau
+  100 %.
+- **Conclusions éprouvées**, fixées dans le plan sur les blanchiments de contexte > 5 :
+  - **C1** : le format est l'explication la plus fidèle (H4) ;
+  - **C2** : E1 est fidèle à M1 (J4) ;
+  - **C3** : le contexte de M2 joue à décharge ;
+  - **C4** : J5 ;
+  - **C5** : la méthode guidée est moins juste que E1 ;
+  - **C6** : J6 (H3).
+
+```bash
+uv run --locked python scripts/robust_fidelity.py --config configs/iter7.yaml     # 7a
+uv run --locked python scripts/explain_seeds.py --config configs/iter7.yaml       # 7b
+for s in 43 44; do
+  uv run --locked python scripts/perturb_structure.py --config configs/iter7c_s$s.yaml  # 7c
+done
+uv run --locked python scripts/robustness_report.py --config configs/iter7.yaml
+```
+
+**Mesures** (`outputs/iter7/robustness.md`, figure `figures/robust_vs_classic.png`).
+
+**7a. Fidélité robuste**, à k = 5 (log-odds) :
+
+| Modèle | Stratégie | Fid+ classique | Fid+ robuste | J complet classique | J complet robuste | Témoin robuste |
+|---|---|---:|---:|---:|---:|---:|
+| M2 | E1 | −1,52 | −0,147 | −12,1 | −1,07 | −0,98 |
+| M2 | G-structure | 0,27 | 0,028 | −8,8 | −0,83 | −0,94 |
+| M2 | E5 | 11,1 | 1,08 | 14,1 | 1,35 | 1,37 |
+| M2 | E1+E5 | 7,2 | 0,80 | 6,7 | 0,70 | −0,57 |
+| M2 | G-complète | 16,7 | 1,56 | 19,2 | 1,89 | 0,78 |
+| M1 | E1 | 0,58 | **−0,014** | −8,5 | −0,94 | −0,86 |
+| M1 | G-structure | 0,77 | 0,023 | −7,8 | −0,84 | −0,93 |
+| M1 | E5 | 9,0 | 0,95 | 8,2 | 0,97 | 0,95 |
+| M1 | G-complète | 11,3 | 1,53 | 12,5 | 1,63 | 0,66 |
+
+- **Classement des stratégies conservé.**
+  - Selon J complet : Spearman 0,97 (M2) et 0,93 (M1).
+  - Selon J à attributs fixes, sur les seules stratégies structurelles : 1,00 et 0,80.
+- **Ce qui tient** :
+  - C1, le format le plus fidèle ;
+  - C3, le contexte de M2 à décharge ;
+  - C4, J5 : +1,18 [1,00 ; 1,39] pour M2 et +1,02 [0,89 ; 1,15] pour M1.
+- **Ce qui tombe : C2.** Le Fid+ robuste de E1 pour M1 est nul. L'écart à son témoin vaut
+  −0,008 [−0,029 ; 0,013].
+
+**7b. Graines des modèles** (fidélité classique) :
+
+| Conclusion | Graines 43 / 42 (itération 5) | Graines 42 / 43 | Graines 44 / 44 |
+|---|---|---|---|
+| C1, C3, C4, C5 (M2 et M1) | oui | oui | oui |
+| C2 : E1 − témoin, M1 | +0,63 [0,41 ; 0,87] | +0,08 [−0,15 ; 0,31] | **−0,34** [−0,53 ; −0,14] |
+
+| Grandeur (moyenne ± écart-type sur les 3 graines) | M2 | M1 |
+|---|---:|---:|
+| J5 (G-complète − E1+E5) | 13,8 ± 1,4 | 5,9 ± 0,8 |
+| Rappel de E1 / de G-complète | 0,49 / 0,01 ± 0,01 | 0,49 / 0,15 ± 0,07 |
+| Part de G* qui cite le format | 0,98 ± 0,02 | 0,99 ± 0,00 |
+| G-structure − E1 (J fixe) | 2,0 ± 1,3 | 1,5 ± 0,5 |
+| Part des cibles où le contexte joue à décharge | 0,69 ± 0,22 | 0,42 ± 0,17 |
+
+Le rappel de E1 est le même pour toutes les graines : E1 ne dépend pas du modèle.
+
+**7c. Tirages de leurres** (G-structure, k = 5, chemin possible) :
+
+| Tirage | ΔFid+ chemins, M1 | Différence avec le bruit, M1 | J6 (M1 / M2) |
+|---|---:|---:|---|
+| 42 (6b) | −0,077 [−0,136 ; −0,023] | −0,071 [−0,126 ; −0,023] | oui / non |
+| 43 | −0,077 [−0,135 ; −0,023] | −0,071 [−0,125 ; −0,023] | oui / non |
+| 44 | −0,075 [−0,134 ; −0,022] | −0,069 [−0,123 ; −0,021] | oui / non |
+| Réunis | −0,076 [−0,131 ; −0,017] | −0,070 [−0,121 ; −0,026] | oui / non |
+
+- Pour M2, la baisse sous les chemins existe dans chaque tirage (IC < 0). Mais sa
+  différence avec le bruit n'est jamais significative.
+- La hausse de la redondance est positive dans chaque tirage (+0,02 à +0,07), mais son IC
+  touche ou contient 0.
+
+**Coût.** 7a prend 2 min 20 (3 248 explications, 301 mondes chacune), 7b 5 min et 7c 12 min.
+- **Contrôles** :
+  - la fidélité classique recalculée égale l'itération 5 sur les 3 248 explications ;
+  - au niveau 0 de chaque tirage, les explications égalent l'itération 5 ;
+  - la justesse Cypher égale Python sur 3 272 explications en 7b et 9 816 en 7c.
+
+**Conclusion.**
+
+- **Jalon J7 atteint**, selon la règle fixée : au plus une conclusion non reproduite par
+  variante, et un classement robuste conservé. Mais l'unique échec est le même partout.
+- **C2 est requalifiée : « dépend de la graine et de la mesure ».**
+  - **Le fait.** E1 n'est fidèle à M1 que pour la graine 42. Avec la graine 43, l'écart
+    n'est pas significatif ; avec la graine 44, E1 est *moins* fidèle que le hasard. Et
+    sous la fidélité robuste, E1 n'a plus d'effet.
+  - **L'explication probable.** Retirer d'un coup les cinq derniers voisins change
+    brutalement les descripteurs de récence et d'absence de M1. Cette perturbation hors
+    distribution produisait l'effet. C'est le piège que le cadrage annonçait.
+  - **La conséquence.** J4 n'est plus atteint de façon robuste. Pour l'article, le
+    voisinage récent reste l'explication *la plus juste* (C5, stable). Mais il n'est pas
+    fidèle à M1 de façon établie.
+- **Les conclusions principales sont robustes** :
+  - le format comme raccourci (C1) ;
+  - le gain de la méthode guidée (C4) ;
+  - sa faible justesse (C5).
+
+  Elles tiennent sous la fidélité robuste et pour toutes les graines. Le constat
+  « fidèle = raccourci » n'est donc pas un artefact de la mesure.
+- **Le contexte à décharge de M2 (C3) tient en moyenne, avec une ampleur variable.** Selon
+  la graine, il concerne 44 % à 84 % des cibles.
+- **J6 (H3) est robuste au tirage pour M1, jamais atteint pour M2.** L'effet reste faible
+  (−0,08 log-odds).
+- **Les écarts entre stratégies structurelles varient avec la graine.** G-structure − E1
+  vaut de 0,9 à 3,5 pour M2. Il faut donc les rapporter avec leur dispersion.
+
+**Décisions pour la suite.**
+- Les résultats sont gelés.
+- **Pour l'article** :
+  - C2 est présentée comme un résultat fragile (exemple du piège hors distribution) ;
+  - les autres conclusions sont accompagnées de leur fidélité robuste et de leur dispersion
+    sur les graines ;
+  - figure : `outputs/iter7/figures/robust_vs_classic.png`.
