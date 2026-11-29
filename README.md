@@ -1,116 +1,226 @@
-# XAI graph predictions — premier prototype
+# Fidèle n'est pas juste : expliquer une alerte anti-blanchiment avec un graphe Neo4j
 
-Prototype M2 IASD : **IBM AMLworld → Neo4j → Multi-GIN → PGExplainer**.
-Le premier objectif est de comprendre et vérifier la chaîne sur un petit extrait.
-Les résultats actuels ne constituent pas une reproduction des performances du papier IBM.
+Projet de SGBD NoSQL, M2 IASD, Université Paris Dauphine-PSL. Sujet 5 : « Peut-on
+expliquer une prédiction à partir d'un graphe ? »
 
-- [Cadrage scientifique et architecture](docs/cadrage.md)
-- [Comprendre le code étape par étape](docs/premier_prototype.md)
-- [Notebook de lecture guidée](notebooks/01_walkthrough.ipynb)
-- [Résultats et limites de la première exécution](docs/resultats_prototype.md)
-- [Sources IBM réutilisées et adaptations](vendor/multi_gnn/UPSTREAM.md)
+Corentin Juste, Bogdan Gorelov, Felix Charotte, Solal Berrebi.
 
-## Installer et démarrer
+**Chaîne étudiée :** IBM AMLworld → Neo4j → règles Cypher, gradient boosting et
+Multi-GIN → cinq stratégies d'explication et une méthode guidée → mesures de fidélité et de
+justesse.
 
-Prérequis : Python 3.12 via `uv`, Docker avec Compose, environ 2 Go pour
-l'environnement Python, 476 Mo pour le CSV et un service Neo4j local.
-Les dépendances et `uv.lock` figent la configuration **CPU** vérifiée ici.
+| Document | Contenu |
+|---|---|
+| [Article](article.pdf) ([source LaTeX](docs/article.tex)) | Étude complète : état de l'art, méthodes, protocole, résultats, limites |
+| [Journal de recherche](docs/journal.md) | Démarche itérative : question, changement, mesure, décision |
+| [Sujet](docs/5.xaiGraph.pdf) et [consignes](docs/consignes.pdf) | Attendus du projet |
+| [Notebook de lecture guidée](notebooks/01_walkthrough.ipynb) | Suivre une transaction pas à pas (prototype) |
+| [Code IBM réutilisé](vendor/multi_gnn/UPSTREAM.md) | Provenance, licence et adaptations |
 
-```bash
-uv sync --locked --python 3.12
+## Sommaire
+
+- [Question et résultats](#question-et-résultats)
+- [Données et Property Graph](#données-et-property-graph)
+- [Modèles et explications](#modèles-et-explications)
+- [Installer](#installer)
+- [Reproduire les expériences](#reproduire-les-expériences)
+- [Article et figures](#article-et-figures)
+- [Vérifications](#vérifications)
+- [Explorer le graphe dans Neo4j](#explorer-le-graphe-dans-neo4j)
+- [Organisation du dépôt](#organisation-du-dépôt)
+- [Limites](#limites)
+- [Usage de l'IA](#usage-de-lia)
+
+## Question et résultats
+
+Quelles informations d'un graphe de transactions expliquent, de façon fidèle et courte,
+pourquoi une transaction est jugée suspecte, et comment la structure du graphe change-t-elle
+ces explications ?
+
+Deux qualités sont distinguées :
+
+- la **fidélité** : l'explication reflète-t-elle le raisonnement du modèle ?
+- la **justesse** : désigne-t-elle le vrai motif de blanchiment ? La vérité terrain
+  d'AMLworld permet de le mesurer.
+
+**Résultats principaux**
+
+- Les explications les plus fidèles citent un raccourci du simulateur, le format de paiement
+  ACH (91 % des blanchiments contre 14 % du trafic normal), et ne retrouvent presque rien du
+  motif.
+- Les virements récents des deux comptes (E1), extraits en Cypher en moins de 0,2 ms,
+  forment l'explication faite de transactions la plus juste (rappel de 0,49). Leur fidélité
+  n'est pas établie de façon robuste.
+- La méthode guidée est beaucoup plus fidèle que les références, en moins de 0,2 s, mais au
+  détriment de la justesse.
+- Ajouter de faux chemins dans le graphe réduit peu la nécessité des explications, mais les
+  rend moins justes.
+
+**Prédiction** sur le test (67 102 transactions, dont 143 blanchiments), moyenne ±
+écart-type sur trois graines :
+
+| Modèle | AP | F1 au seuil de validation |
+|---|---:|---:|
+| Aléatoire | 0,002 | 0,005 |
+| M0, règles Cypher | 0,029 | 0,136 |
+| M1, gradient boosting avec descripteurs du graphe | 0,111 ± 0,058 | 0,155 |
+| M2, Multi-GIN | 0,075 ± 0,018 | 0,133 |
+
+Ces scores sont bien inférieurs à ceux publiés sur HI-Small complet : 48 h de données sans
+historique, un contexte limité au passé et un entraînement sur CPU.
+
+**Hypothèses**
+
+| Hypothèse | Verdict |
+|---|---|
+| H1. Le GNN bat les règles, avec peu d'écart avec le gradient boosting | À nuancer : M1 fait au moins aussi bien que M2 en AP ; au seuil, aucun ne bat nettement les règles |
+| H2. Le voisinage suffit pour les motifs locaux, les motifs longs demandent des chemins | En partie réfutée : les chemins ne servent qu'aux cycles |
+| H3. Les chemins alternatifs rendent une explication courte moins nécessaire | Confirmée pour M1 seulement, effet faible |
+| H4. Fidèle n'implique pas juste | Confirmée et robuste |
+| H5. Une sélection guidée offre un meilleur compromis fidélité / taille | Confirmée sur la fidélité, au prix de la justesse |
+
+## Données et Property Graph
+
+### AMLworld HI-Small
+
+Transactions bancaires synthétiques (IBM, NeurIPS 2023) : 5 078 345 transactions et
+515 088 comptes sur une dizaine de jours de septembre 2022. `HI-Small_Patterns.txt` décrit
+370 tentatives de blanchiment selon huit motifs (FAN-OUT, FAN-IN, CYCLE, SCATTER-GATHER,
+GATHER-SCATTER, STACK, BIPARTITE, RANDOM) : c'est la vérité terrain des explications. 38 %
+des transactions illicites ne suivent aucun motif.
+
+| Période étudiée | Week-end (principale) | Jours ouvrés (structure) |
+|---|---:|---:|
+| Dates | 3 au 5 septembre | 5 au 7 septembre |
+| Transactions | 414 812 | 964 739 |
+| Comptes | 162 388 | 234 947 |
+| Positifs (train / validation / test) | 457 / 188 / 153 | 548 / 245 / 209 |
+
+Le découpage 60 / 20 / 20 suit le temps.
+
+### Schéma
+
+```text
+(:Account)-[:HELD_AT]->(:Bank)
+(:Account)-[:SENT]->(:Transaction)-[:TO]->(:Account)
+(:Transaction)-[:IN_PATTERN {line}]->(:Pattern)            vérité terrain, jamais une feature
+(:Explanation)-[:EXPLAINS]->(:Transaction)                  transaction expliquée
+(:Explanation)-[:INCLUDES {rank, score}]->(:Transaction)    transactions retenues
 ```
 
-Créer `.env` à partir de `.env.example` et y choisir un mot de passe local.
-Le fichier `.env`, les données et les résultats volumineux sont exclus de Git.
+Une transaction est un **nœud**, et non une relation :
 
-```bash
-docker compose up -d
-docker compose ps
-```
+- le label porte sur la transaction ;
+- une explication est un ensemble de transactions ;
+- une relation ne peut pas pointer vers une autre relation.
 
-Neo4j Browser : <http://localhost:7475> ; connexion Bolt : `bolt://localhost:7688`.
-Le nom d'utilisateur est `neo4j` ; le mot de passe est celui de `.env`.
+Motifs et explications deviennent ainsi des objets du graphe, et la justesse se calcule par
+une requête (`CORRECTNESS_QUERY`). Chaque type de nœud a une contrainte d'unicité sur
+`(dataset_id, id)` ; les transactions sont indexées sur `(dataset_id, timestamp)` et
+`(dataset_id, split)`. Plusieurs périodes cohabitent dans la même base, distinguées par
+`dataset_id`. Le schéma est défini dans `src/xai_aml/neo4j_store.py`.
 
-## Exécuter les trois étapes
-
-Les scripts `prepare.py`, `train.py` et `explain.py` acceptent `--config configs/prototype.yaml`. Le téléchargement vérifie
-la présence d'un CSV IBM et enregistre son SHA-256 ; une copie déjà vérifiée est réutilisée.
-
-```bash
-uv run --locked python scripts/download_ibm.py
-uv run --locked python scripts/prepare.py
-uv run --locked python scripts/train.py
-uv run --locked python scripts/explain.py
-```
-
-1. **`prepare.py`** lit la source complète pour sélectionner une fenêtre chronologique,
-   importe ses transactions dans Neo4j, vérifie le réimport et l'aller-retour, puis crée
-   les graphes PyG. Les relations parallèles sont conservées.
-2. **`train.py`** entraîne le modèle IBM et une régression logistique de référence.
-   Le meilleur epoch est choisi sur la validation ; le test est évalué ensuite.
-3. **`explain.py`** fige le détecteur, entraîne PGExplainer sur des contextes de train
-   et examine des cas de validation/test. Les explications et leur provenance sont
-   enregistrées en JSON, en images et dans Neo4j.
-
-Les sorties sont dans `data/processed/` et `outputs/prototype/`. Le notebook utilise
-ces artefacts sans relancer les entraînements : l'ouvrir dans VS Code avec le noyau
-Python de `.venv`, puis exécuter les cellules dans l'ordre.
-
-Une seconde graine de PGExplainer permet de mesurer la stabilité sur **le même**
-modèle et les mêmes transactions :
-
-```bash
-uv run --locked python scripts/explain.py --seed 43
-uv run --locked python scripts/compare_explanations.py
-```
-
-## Protocole temporel
+### Protocole temporel
 
 `data.temporal` fixe ce que le modèle peut connaître au moment de prédire une transaction.
 
-- **`retrospective`** (valeur par défaut, prototype et itération 1) : tout le graphe visible
-  de la partition, y compris les transactions postérieures.
-- **`strict`** : seulement les transactions d'une minute strictement antérieure. Les
-  virements de la même minute sont ignorés, pour deux raisons :
-  - l'horodatage IBM est à la minute ;
-  - l'ordre du CSV n'est pas chronologique.
-
-  Les ports IBM sont recalculés selon la même règle.
+- **`strict`** (étude finale) : seulement les transactions d'une minute strictement
+  antérieure. La même minute est exclue, car l'horodatage IBM est à la minute et l'ordre du
+  CSV n'est pas chronologique. Les ports IBM sont recalculés selon la même règle.
+- **`retrospective`** (valeur par défaut, prototype et choix de la fenêtre) : tout le graphe
+  visible de la partition, y compris les transactions postérieures. Ce protocole laisse
+  passer de l'information future.
 
 Les données préparées enregistrent leur protocole. `train.py` et `explain.py` refusent une
 configuration qui ne suit pas le même.
 
-## Études et configurations
+Le **contexte** d'une transaction est son voisinage à deux sauts, dans les deux sens. Les
+contextes de plus de 1 000 transactions sont exclus et comptés.
 
-`docs/journal.md` décrit chaque étape de la démarche. Chaque configuration se relance avec
-les commandes indiquées (`--config <fichier>`). `download_ibm.py` télécharge aussi
-`HI-Small_Patterns.txt`, la vérité terrain des motifs de blanchiment.
+## Modèles et explications
 
-| Configuration | Rôle | Scripts |
+### Prédiction
+
+| Modèle | Principe |
+|---|---|
+| **M0** | Cinq règles Cypher (éventails, relation nouvelle, chaîne amont, cycle) ; le score est le nombre de règles vérifiées |
+| **M1** | `HistGradientBoostingClassifier` sur 40 features : 25 attributs propres, 2 ports, 13 descripteurs Cypher |
+| **M2** | Multi-GIN d'IBM, deux couches de dimension 32, avec ports, ego IDs et messages inverses |
+
+M1 et M2 s'entraînent sur le même échantillon (457 positifs, 1 024 négatifs), avec les
+graines 42, 43 et 44.
+
+### Explications
+
+| Stratégie | Contenu | Modèles |
 |---|---|---|
-| `configs/prototype.yaml` | Prototype, protocole rétrospectif | `prepare.py`, `train.py`, `explain.py` |
-| `configs/window_study.yaml` | Comparer six fenêtres, sans entraînement | `window_study.py` |
-| `configs/iter1.yaml` | Fenêtre retenue (3 au 5 septembre) et vérité terrain | `prepare.py` |
-| `configs/context_study.yaml` | Effet du protocole temporel sur les contextes | `window_study.py` |
-| `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
-| `configs/iter2.yaml` | Fenêtre retenue, protocole strict ; descripteurs du voisinage local calculés en Cypher | `prepare.py`, `descriptors.py` |
-| `configs/iter3.yaml` | Modèles de prédiction M0, M1 et M2 sur les données de `iter2`, trois graines | voir ci-dessous |
-| `configs/iter4.yaml` | Explications E0 à E5 de M1 et M2, fidélité, justesse et stabilité | voir ci-dessous |
-| `configs/iter5.yaml` | Explication guidée (unités nommées, attributs, absences) et budget k | voir ci-dessous |
-| `configs/iter6a.yaml` | Toute la chaîne rejouée sur la fenêtre des jours ouvrés (5 au 7 septembre) | voir ci-dessous |
-| `configs/iter6b.yaml` | Leurres locaux autour des cibles, modèles figés ; redondance des explications | voir ci-dessous |
-| `configs/iter6c.yaml` | Règle de guidage apprise sur les descripteurs locaux | voir ci-dessous |
-| `configs/iter7.yaml` | Robustesse : fidélité robuste (7a) et autres graines des modèles (7b) | voir ci-dessous |
-| `configs/iter7c_s43.yaml`, `configs/iter7c_s44.yaml` | Robustesse : nouveaux tirages des leurres de 6b (7c) | voir ci-dessous |
+| **E0** | k transactions du contexte tirées au hasard (témoin) | M1, M2 |
+| **E1** | Les k transactions antérieures les plus récentes des deux comptes (Cypher) | M1, M2 |
+| **E2** | Cycles, puis chaînes amont, puis virements parallèles (Cypher) | M1, M2 |
+| **E3** | Les k transactions les mieux notées par PGExplainer | M2 |
+| **E5** | Groupes d'attributs de la cible : heure, montant, ports, devise, format | M1, M2 |
+| **E1+E5** | Règle fixe : k − 1 transactions de E1 et le premier groupe de E5 | M1, M2 |
+| **G-structure** | Recherche gloutonne sur des transactions et des unités nommées | M1, M2 |
+| **G-complète** | La même, avec en plus des attributs et des absences (relation nouvelle, compte sans passé) | M1, M2 |
+| **G\*** | G-complète, arrêtée dès que l'explication seule garde 90 % du score | M1, M2 |
 
-Itération 3, après `prepare.py --config configs/iter2.yaml` :
+La qualité est mesurée par la fidélité (Fid+, Fid−, J = Fid+ − Fid−, en log-odds), la
+fidélité robuste (Zheng et al., ICLR 2024), la justesse (précision, rappel et IoU avec la
+partie visible du motif), la taille, la stabilité, la compréhensibilité (par indicateurs) et
+le coût. Les définitions sont dans l'[article](article.pdf).
+
+## Installer
+
+Prérequis : Python 3.12 via `uv`, Docker avec Compose, environ 2 Go pour l'environnement
+Python et 476 Mo pour le CSV. Les dépendances et `uv.lock` figent la configuration **CPU**
+vérifiée ici (PyTorch 2.4.1, PyG 2.6.1, scikit-learn 1.5.1, Neo4j 5.26 Community).
 
 ```bash
-uv run --locked python scripts/features.py --config configs/iter3.yaml   # descripteurs Cypher
-uv run --locked python scripts/rules.py --config configs/iter3.yaml      # M0, règles
-uv run --locked python scripts/train_gbm.py --config configs/iter3.yaml  # M1, boosting
+uv sync --locked --python 3.12
+cp .env.example .env            # puis choisir un mot de passe Neo4j local
+docker compose up -d
+docker compose ps               # attendre l'état « healthy »
+uv run --locked python scripts/download_ibm.py
+```
+
+Neo4j Browser : <http://localhost:7475> ; connexion Bolt : `bolt://localhost:7688`. Le nom
+d'utilisateur est `neo4j` ; le mot de passe est celui de `.env`.
+
+`download_ibm.py` télécharge les transactions et les motifs HI-Small depuis
+[Kaggle](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml)
+dans `data/raw/`, et enregistre leur SHA-256 ; une copie déjà vérifiée est réutilisée.
+
+Le fichier `.env`, les données (`data/`) et les résultats (`outputs/`) sont exclus de Git.
+
+## Reproduire les expériences
+
+Chaque étape a son fichier de configuration et écrit dans `outputs/`. **L'ordre compte** :
+les itérations relisent les sorties des précédentes.
+
+Les temps indiqués sont des ordres de grandeur sur CPU (Apple Silicon). Multi-GIN donne des
+résultats identiques d'une exécution à l'autre sur une même machine, mais pas d'une machine à
+l'autre : les chiffres peuvent donc différer légèrement de ceux de l'article. Les
+configurations des itérations 4 à 7 désignent les modèles expliqués (M2 graine 43, M1
+graine 42), choisis sur l'AP de validation.
+
+### 1. Données (fenêtre du week-end, protocole strict)
+
+```bash
+uv run --locked python scripts/prepare.py --config configs/iter2.yaml       # ~1 min 30
+uv run --locked python scripts/descriptors.py --config configs/iter2.yaml   # étude des descripteurs
+```
+
+`prepare.py` lit la source complète pour sélectionner la fenêtre, l'importe dans Neo4j,
+vérifie le réimport et l'aller-retour, puis crée les graphes PyG.
+
+### 2. Prédiction (M0, M1, M2)
+
+```bash
+uv run --locked python scripts/features.py --config configs/iter3.yaml      # descripteurs, ~9 min
+uv run --locked python scripts/rules.py --config configs/iter3.yaml         # M0
+uv run --locked python scripts/train_gbm.py --config configs/iter3.yaml     # M1
 for seed in 42 43 44; do
-  uv run --locked python scripts/train.py --config configs/iter3.yaml --seed $seed  # M2
+  uv run --locked python scripts/train.py --config configs/iter3.yaml --seed $seed  # M2, ~7 min
 done
 uv run --locked python scripts/compare_models.py --config configs/iter3.yaml
 ```
@@ -118,57 +228,38 @@ uv run --locked python scripts/compare_models.py --config configs/iter3.yaml
 La règle M0 retenue est écrite comme une requête Cypher autonome dans
 `outputs/iter3/m0/rules/rules.cypher` (paramètres `$ids`, `$dataset`, `$cap`).
 
-Itération 4, après l'itération 3 (`train_gbm.py` enregistre aussi le modèle M1) :
+### 3. Explications de référence
 
 ```bash
-uv run --locked python scripts/explain_strategies.py --config configs/iter4.yaml  # explications
-uv run --locked python scripts/explanation_report.py --config configs/iter4.yaml  # tableaux
+uv run --locked python scripts/explain_strategies.py --config configs/iter4.yaml
+uv run --locked python scripts/explanation_report.py --config configs/iter4.yaml
 ```
 
 - `explain_strategies.py` explique les 143 blanchiments du test et 50 fausses alertes par
-  modèle, avec cinq stratégies :
-  - E0, tirage aléatoire ;
-  - E1, voisinage, et E2, chemins temporels, extraits en Cypher
-    (`src/xai_aml/explainers/cypher.py`) ;
-  - E3, PGExplainer (M2 seulement) ;
-  - E5, attributs de la cible.
-- Le script contrôle que :
-  - les sélections Cypher sont égales à leur recalcul Python ;
-  - les descripteurs recalculés en Python sont égaux à ceux de Cypher ;
-  - le masque identité redonne les scores enregistrés ;
-  - la justesse calculée en Cypher est égale à celle calculée en Python.
-- Les explications sont enregistrées dans Neo4j, avec les propriétés `run: 'iter4'`,
-  `model` et `strategy`.
+  modèle, avec E0, E1, E2, E3 et E5.
+- Il contrôle que les sélections et les descripteurs Cypher sont égaux à leur recalcul
+  Python, que le masque identité redonne les scores enregistrés et que la justesse calculée
+  en Cypher égale celle calculée en Python.
+- Les explications sont enregistrées dans Neo4j avec `run: 'iter4'`.
 
-Itération 5, après l'itération 4 :
+### 4. Explication guidée et budget k
 
 ```bash
-uv run --locked python scripts/explain_budget.py --config configs/iter5.yaml  # budgets et guidage
-uv run --locked python scripts/budget_report.py --config configs/iter5.yaml   # tableaux et figures
+uv run --locked python scripts/explain_budget.py --config configs/iter5.yaml
+uv run --locked python scripts/budget_report.py --config configs/iter5.yaml
 ```
 
-- `explain_budget.py` reprend la cohorte de l'itération 4 et fait varier le budget k
-  (1, 3, 5, 10, 20 éléments).
-- Un élément est une transaction, un groupe d'attributs de la cible ou une propriété
-  d'absence (relation nouvelle, émetteur ou destinataire sans passé). Une absence est
-  contredite par une transaction antérieure fictive.
+- k varie : 1, 3, 5, 10 et 20 éléments.
 - La méthode guidée (`src/xai_aml/explainers/guided.py`) choisit par une recherche
-  gloutonne :
-  - des unités nommées, extraites en Cypher (`src/xai_aml/explainers/units.py`) :
-    éventails, virements reçus ou émis, parallèles, cycles, chaînes amont ;
-  - des transactions isolées ;
-  - pour la variante complète, des attributs et des absences.
-- Le script vérifie qu'à k = 5, E1, E2 et E3 redonnent les fidélités de l'itération 4.
-- Les explications à k = 5 et G* sont enregistrées avec `run: 'iter5'`, et les propriétés
-  `units`, `attributes` et `absences`.
-- `budget_report.py` écrit les tableaux (`outputs/iter5/explanations.md`) et les figures
-  de l'article (`outputs/iter5/figures/`).
+  gloutonne des unités nommées (`units.py`), des transactions isolées et, pour la variante
+  complète, des attributs et des absences.
+- Le script vérifie qu'à k = 5, E1, E2 et E3 redonnent les fidélités de l'étape précédente.
+- Les explications à k = 5 et G\* sont enregistrées avec `run: 'iter5'`.
 
-Itération 6, trois tâches indépendantes. La boucle d'explication est commune
-(`src/xai_aml/explain_run.py`).
+### 5. Structure du graphe et règle de guidage
 
 ```bash
-# 6a : la fenêtre des jours ouvrés, de la préparation aux explications (environ 2 h)
+# 6a : la fenêtre des jours ouvrés, de la préparation aux explications (~2 h)
 uv run --locked python scripts/prepare.py --config configs/iter6a.yaml
 uv run --locked python scripts/features.py --config configs/iter6a.yaml
 uv run --locked python scripts/rules.py --config configs/iter6a.yaml
@@ -179,31 +270,26 @@ done
 uv run --locked python scripts/compare_models.py --config configs/iter6a.yaml
 uv run --locked python scripts/explain_budget.py --config configs/iter6a.yaml
 uv run --locked python scripts/budget_report.py --config configs/iter6a.yaml
-uv run --locked python scripts/structure_report.py --part 6a   # comparaison des fenêtres
+uv run --locked python scripts/structure_report.py --part 6a
 
-# 6b : leurres locaux, modèles de l'itération 5 figés (environ 15 min)
+# 6b : leurres locaux, modèles figés (~15 min)
 uv run --locked python scripts/perturb_structure.py --config configs/iter6b.yaml
 uv run --locked python scripts/structure_report.py --part 6b
 
-# 6c : règle de guidage (après les itérations 4, 5 et 6a)
+# 6c : règle de guidage (après les étapes 3, 4 et 6a)
 uv run --locked python scripts/guidance_rule.py --config configs/iter6c.yaml
 ```
 
-- 6a choisit les modèles expliqués sur la seule AP de validation (`select:
-  best_validation_ap`).
-- 6b ajoute, autour de chaque cible, des chemins alternatifs (chaînes amont, cycles) ou un
-  témoin de bruit, sans toucher les comptes des cibles (`src/xai_aml/decoys.py`).
-  - Chaque niveau a sa petite base Neo4j, `<dataset>-6b-<sorte>-<niveau>`, où les leurres
-    portent l'étiquette `:Decoy`.
-  - Le script vérifie qu'au niveau 0, cette base redonne les descripteurs de la base
-    complète et les explications de l'itération 5.
-  - La redondance : `redundancy_check` cherche une seconde explication disjointe de
-    G-structure.
-- 6c apprend deux arbres de profondeur 3 au plus (`src/xai_aml/guidance.py`) :
-  - citer la structure ? (le contexte incrimine-t-il ?) ;
-  - voisins ou chemins ?
+- 6a choisit les modèles expliqués sur la seule AP de validation
+  (`select: best_validation_ap`).
+- 6b ajoute autour de chaque cible des chemins alternatifs ou un témoin de bruit, sans
+  toucher les comptes des cibles (`src/xai_aml/decoys.py`). Chaque niveau a sa petite base,
+  `<dataset>-6b-<sorte>-<niveau>`, où les leurres portent le label `:Decoy`. L'indicateur
+  d'explication non unique y est aussi mesuré.
+- 6c apprend deux arbres de profondeur 3 au plus (`src/xai_aml/guidance.py`) : faut-il citer
+  la structure ? Voisins ou chemins ?
 
-Itération 7, robustesse des conclusions (après les itérations 5 et 6) :
+### 6. Robustesse
 
 ```bash
 uv run --locked python scripts/robust_fidelity.py --config configs/iter7.yaml     # 7a, ~3 min
@@ -214,17 +300,46 @@ done
 uv run --locked python scripts/robustness_report.py --config configs/iter7.yaml
 ```
 
-- 7a : `robust_fidelity` (`src/xai_aml/explanation_quality.py`) suit Zheng et al.
-  (ICLR 2024).
-  - Chaque élément de l'explication est défait avec la probabilité α₁ = 0,1.
-  - Chaque autre transaction est gardée avec la probabilité α₂ = 0,9.
-  - Le script vérifie d'abord que la fidélité classique recalculée égale celle de
-    l'itération 5.
-- 7b : les explications de l'itération 5 refaites pour les autres graines des modèles.
-- 7c : deux nouveaux tirages de leurres, dans les petites bases `<dataset>-7c-s43-…` et
-  `<dataset>-7c-s44-…`.
+- 7a : fidélité robuste (α₁ = 0,1, α₂ = 0,9, 50 tirages).
+- 7b : les explications refaites avec les autres graines des modèles.
+- 7c : deux nouveaux tirages de leurres.
 - `robustness_report.py` éprouve les conclusions C1 à C6 et écrit
   `outputs/iter7/robustness.md`.
+
+### Études préliminaires (facultatif)
+
+| Configuration | Rôle | Commande |
+|---|---|---|
+| `configs/window_study.yaml` | Comparer six fenêtres, sans entraînement | `window_study.py` |
+| `configs/iter1.yaml` | Fenêtre retenue et rattachement de la vérité terrain | `prepare.py` |
+| `configs/context_study.yaml` | Effet du protocole temporel sur les contextes | `window_study.py` |
+| `configs/prototype.yaml` | Premier prototype, protocole rétrospectif | `prepare.py`, `train.py`, `explain.py` |
+| `configs/prototype_causal.yaml` | Prototype, protocole strict | `prepare.py`, `train.py`, `explain.py` |
+
+Le prototype porte sur trois heures de données et ne contient que deux positifs de test
+admissibles : il sert à comprendre la chaîne, pas à conclure.
+
+```bash
+uv run --locked python scripts/prepare.py --config configs/prototype.yaml
+uv run --locked python scripts/train.py --config configs/prototype.yaml
+uv run --locked python scripts/explain.py --config configs/prototype.yaml
+uv run --locked python scripts/explain.py --config configs/prototype.yaml --seed 43
+uv run --locked python scripts/compare_explanations.py
+```
+
+Le notebook relit ces artefacts sans relancer les entraînements : l'ouvrir avec le noyau
+Python de `.venv`, puis exécuter les cellules dans l'ordre.
+
+## Article et figures
+
+```bash
+uv run --locked python scripts/paper_figures.py        # écrit docs/figures/
+cd docs && tectonic -X compile article.tex             # écrit docs/article.pdf
+```
+
+Les figures relisent les résultats de l'étape 4, de 6b et de l'étape 6, sans rien
+recalculer.
+[`article.pdf`](article.pdf), à la racine, est la version compilée versionnée.
 
 ## Vérifications
 
@@ -233,20 +348,15 @@ uv run --locked pytest -q
 uv run --locked ruff check src scripts tests
 ```
 
-Les tests d'intégration nécessitent Neo4j et ne nettoient que leurs propres données
-temporaires. Pour les contrôles indépendants de la base : `uv run --locked pytest -m "not integration"`.
+Les 77 tests vérifient notamment l'absence de fuite temporelle, la concordance entre Cypher
+et Python et la non-régression. Les tests d'intégration nécessitent Neo4j et ne nettoient que
+leurs propres données temporaires. Pour les contrôles indépendants de la base :
+`uv run --locked pytest -m "not integration"`.
 
-## Lire le graphe et les explications dans Neo4j
+## Explorer le graphe dans Neo4j
 
-Schéma du Property Graph (détaillé dans `src/xai_aml/neo4j_store.py`) :
-
-```text
-(:Account)-[:HELD_AT]->(:Bank)
-(:Account)-[:SENT]->(:Transaction)-[:TO]->(:Account)
-(:Transaction)-[:IN_PATTERN {line}]->(:Pattern)            vérité terrain IBM
-(:Explanation)-[:EXPLAINS]->(:Transaction)                  transaction expliquée
-(:Explanation)-[:INCLUDES {rank, score}]->(:Transaction)    transactions retenues
-```
+Les requêtes sur les explications supposent que les étapes correspondantes ont été
+exécutées.
 
 ```cypher
 MATCH (e:Explanation)-[:EXPLAINS]->(target:Transaction)
@@ -324,8 +434,8 @@ RETURN e.model AS modele, e.strategy AS strategie, count(*) AS n,
 ORDER BY modele, strategie;
 ```
 
-Une explication guidée G* (itération 5) qui mêle attribut, propriété d'absence et unité
-nommée. Les éléments sans transaction sont des propriétés du nœud `Explanation` :
+Une explication guidée G\* qui mêle attribut, propriété d'absence et unité nommée. Les
+éléments sans transaction sont des propriétés du nœud `Explanation` :
 
 ```cypher
 MATCH (e:Explanation {run: 'iter5', strategy: 'G*'})-[:EXPLAINS]->(t:Transaction)
@@ -337,7 +447,7 @@ RETURN e.units AS unites, e.attributes AS attributs, e.absences AS absences,
        e, t, u, s0, r0, v, i, x, a, s, r, b;
 ```
 
-Part des explications G* qui citent le format de paiement, par modèle :
+Part des explications G\* qui citent le format de paiement, par modèle :
 
 ```cypher
 MATCH (e:Explanation {run: 'iter5', strategy: 'G*'})
@@ -348,7 +458,7 @@ RETURN e.model AS modele, count(*) AS n,
 ORDER BY modele;
 ```
 
-Une explication G-structure qui cite des leurres (itération 6b, chemins à 100 %) :
+Une explication G-structure qui cite des leurres (6b, chemins à 100 %) :
 
 ```cypher
 MATCH (e:Explanation {run: 'iter6b-chemins-100', strategy: 'G-structure'})
@@ -370,7 +480,7 @@ RETURN e.decoy_kind AS sorte, e.decoy_level AS niveau, e.strategy AS strategie,
 ORDER BY sorte, niveau, strategie;
 ```
 
-Les deux fenêtres comparées (itération 6a) :
+Les deux fenêtres comparées (6a) :
 
 ```cypher
 MATCH (d:Dataset) WHERE d.id IN ['ccc478f125007695', '829eb4632a0644aa']
@@ -380,19 +490,54 @@ RETURN d.id AS fenetre,
        COUNT { (p:Pattern {dataset_id: d.id}) } AS tentatives;
 ```
 
-## Périmètre et suite
+## Organisation du dépôt
 
-La fenêtre initiale contient 100 560 transactions. Les contextes à deux sauts dépassant
-1 000 arêtes sont exclus et comptabilisés ; le test admissible ne contient que deux
-transactions positives. Les scores ne sont pas calibrés, notamment parce que les
-négatifs sont sous-échantillonnés en entraînement.
+```text
+compose.yaml          Neo4j 5.26 Community
+configs/              une configuration YAML par étude
+scripts/              un script par étape ; les *_report.py produisent tableaux et figures
+src/xai_aml/          code de l'approche
+tests/                tests unitaires et d'intégration Neo4j
+notebooks/            lecture guidée du prototype
+vendor/multi_gnn/     code IBM réutilisé sans modification
+docs/                 journal, article, figures, sujet et consignes
+data/, outputs/       données et résultats, non versionnés
+```
 
-Le masque de PGExplainer agit sur les **messages**, dans les deux directions, à
-attributs et ports fixes. La transaction cible reste présente. Une explication de
-contexte vide peut être pertinente si la prédiction dépend des seuls attributs propres.
+| Module de `src/xai_aml/` | Rôle |
+|---|---|
+| `data.py` | Lecture IBM, découpage, contextes, ports stricts |
+| `neo4j_store.py` | Schéma, import et export, explications, requête de justesse |
+| `patterns.py` | Vérité terrain des motifs |
+| `descriptors.py` | Descripteurs du voisinage en Cypher et recalcul Python |
+| `rules.py`, `tabular.py`, `model.py` | M0, features de M1, adaptateur Multi-GIN |
+| `scorers.py` | Interroger M1 et M2 sur un contexte modifié |
+| `explainers/` | E1 et E2 (`cypher.py`), E3 (`pg_explainer.py`), E5 (`attributes.py`), unités et absences (`units.py`), méthode guidée (`guided.py`) |
+| `explanation_quality.py`, `evaluation.py` | Mesures de prédiction et d'explication |
+| `cohort.py`, `explain_run.py` | Cohorte expliquée et boucle d'explication commune |
+| `decoys.py`, `guidance.py` | Leurres et règle de guidage |
+| `common.py`, `visualization.py` | Configurations, graines, artefacts et dessins |
 
-MAGE et GNNShap restent des extensions prévues, après examen de ce prototype.
-Le passage à Kaggle/GPU nécessitera une installation de PyTorch compatible CUDA ;
-le verrouillage CPU actuel privilégie la reproductibilité locale.
+## Limites
 
-Recherche et développement assistés par IA ; provenance du code tiers conservée.
+- **Données** : une seule source, synthétique, et deux périodes de 48 h ; les motifs sont
+  tronqués et rien n'est connu avant le début de la fenêtre. Le raccourci ACH est peut-être
+  propre au simulateur.
+- **Effectifs** : 21 (M2) et 30 (M1) alertes justes analysables, 56 cas pour la justesse,
+  5 cycles.
+- **Structure** : entre les deux périodes, densité, taille et prévalence changent ensemble ;
+  les leurres ne sont placés qu'autour des transactions expliquées.
+- **Méthode** : la transaction fictive qui contredit une absence repose sur des choix de
+  modélisation ; la compréhensibilité n'est estimée que par des indicateurs.
+- **Non réalisé** : LI-Small, variations contrôlées de densité et de taille, explication
+  contrefactuelle (E4), verbalisation par un LLM.
+
+## Usage de l'IA
+
+Des outils d'IA générative ont servi à explorer et comprendre l'état de l'art, au
+développement (*coding agents* Claude Code et Codex) et à la rédaction et mise en page de
+l'article. Les expériences ont été lancées à la main et les résultats revus par le groupe.
+La déclaration figure dans l'[article](article.pdf).
+
+Le code tiers (Multi-GNN d'IBM, licence Apache 2.0) conserve sa provenance dans
+[`vendor/multi_gnn/`](vendor/multi_gnn/UPSTREAM.md).
