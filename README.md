@@ -14,7 +14,8 @@ justesse.
 | [Article](article.pdf) ([source LaTeX](docs/article.tex)) | Étude complète : état de l'art, méthodes, protocole, résultats, limites |
 | [Journal de recherche](docs/journal.md) | Démarche itérative : question, changement, mesure, décision |
 | [Sujet](docs/5.xaiGraph.pdf) et [consignes](docs/consignes.pdf) | Attendus du projet |
-| [Notebook de lecture guidée](notebooks/01_walkthrough.ipynb) | Suivre une transaction pas à pas (prototype) |
+| [Notebook de démonstration finale](notebooks/02_demonstration_finale.ipynb) | Chaîne finale dans Neo4j : M0/M1, E1–E5, G\*, justesse Cypher et leurres |
+| [Notebook du prototype](notebooks/01_walkthrough.ipynb) | Suivre une transaction pas à pas (premier prototype 3 h) |
 | [Code IBM réutilisé](vendor/multi_gnn/UPSTREAM.md) | Provenance, licence et adaptations |
 
 ## Sommaire
@@ -156,7 +157,7 @@ graines 42, 43 et 44.
 |---|---|---|
 | **E0** | k transactions du contexte tirées au hasard (témoin) | M1, M2 |
 | **E1** | Les k transactions antérieures les plus récentes des deux comptes (Cypher) | M1, M2 |
-| **E2** | Cycles, puis chaînes amont, puis virements parallèles (Cypher) | M1, M2 |
+| **E2** | Cycles, puis chaînes amont de 2 sauts, puis virements entrants `y → u` (Cypher) | M1, M2 |
 | **E3** | Les k transactions les mieux notées par PGExplainer | M2 |
 | **E5** | Groupes d'attributs de la cible : heure, montant, ports, devise, format | M1, M2 |
 | **E1+E5** | Règle fixe : k − 1 transactions de E1 et le premier groupe de E5 | M1, M2 |
@@ -498,7 +499,7 @@ configs/              une configuration YAML par étude
 scripts/              un script par étape ; les *_report.py produisent tableaux et figures
 src/xai_aml/          code de l'approche
 tests/                tests unitaires et d'intégration Neo4j
-notebooks/            lecture guidée du prototype
+notebooks/            démonstration finale (`02_demonstration_finale.ipynb`) et prototype (`01_walkthrough.ipynb`)
 vendor/multi_gnn/     code IBM réutilisé sans modification
 docs/                 journal, article, figures, sujet et consignes
 data/, outputs/       données et résultats, non versionnés
@@ -535,9 +536,10 @@ data/, outputs/       données et résultats, non versionnés
 ## Usage de l'IA
 
 Des outils d'IA générative ont servi à explorer et comprendre l'état de l'art, au
-développement (*coding agents* Claude Code et Codex) et à la rédaction et mise en page de
-l'article. Les expériences ont été lancées à la main et les résultats revus par le groupe.
-La déclaration figure dans l'[article](article.pdf).
+développement (*coding agents* Claude Code, Codex et Gemini) et à la rédaction et mise en page de
+l'article. Aucun LLM n'intervient dans l'exécution des modèles ou des explicateurs ; les
+expériences ont été lancées à la main et les résultats revus par le groupe. Le détail des
+éléments repris, modifiés et rejetés figure dans la déclaration de l'[article](article.pdf).
 
 Le code tiers (Multi-GNN d'IBM, licence Apache 2.0) conserve sa provenance dans
 [`vendor/multi_gnn/`](vendor/multi_gnn/UPSTREAM.md).

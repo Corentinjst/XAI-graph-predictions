@@ -121,9 +121,9 @@ cette décision, de façon à la fois fidèle et courte, et comment la forme du 
 explications. Nous utilisons AMLworld (IBM), un dataset synthétique où l'on connaît le
 \emph{pattern} de blanchiment suivi par chaque transaction frauduleuse. Transactions,
 patterns et explications sont stockés comme des nœuds dans Neo4j, et chaque modèle ne voit
-que le passé de la transaction qu'il juge. Nous expliquons trois modèles (des règles écrites
-en Cypher, un gradient boosting et un GNN, Multi-GIN) avec cinq stratégies, plus une méthode
-guidée de notre cru. Nous distinguons deux qualités : la \emph{fidélité} (l'explication
+que le passé de la transaction qu'il juge. Nous comparons trois modèles (des règles écrites
+en Cypher, un gradient boosting et un GNN, Multi-GIN) et expliquons les deux modèles appris
+avec cinq stratégies, plus une méthode guidée de notre cru. Nous distinguons deux qualités : la \emph{fidélité} (l'explication
 reflète-t-elle le raisonnement du modèle ?) et la \emph{justesse} (désigne-t-elle le vrai
 schéma de fraude ?). Résultat principal : les explications les plus fidèles pointent un
 \emph{shortcut} du simulateur, le format de paiement ACH (91~\% des blanchiments contre
@@ -862,8 +862,8 @@ explications de M2 qui citent au moins un leurre.}
 \end{figure}
 
 \paragraph{Ajouter des leurres : chemins contre bruit.} Doubler le contexte avec de faux chemins
-fait baisser la nécessité de G-structure de 0,077 log-odds pour M1 [\m0,136 ; \m0,023], contre
-0,006 avec autant de bruit. L'écart est de \m0,071 [\m0,126 ; \m0,023]
+fait varier la nécessité de G-structure de \m0,077 log-odds pour M1 [\m0,136 ; \m0,023], contre
+\m0,006 avec autant de bruit. L'écart est de \m0,071 [\m0,126 ; \m0,023]
 (figure~\ref{fig:decoys}a). \textbf{H3 va dans le bon sens pour M1 (critère J6), mais l'effet
 est faible} : environ 8~\% de la nécessité. Pour M2, il n'est pas significatif (écart de
 \m0,058 [\m0,118 ; 0,009]). La part d'explications non uniques augmente (de 8 à 13~\% pour M1,
@@ -1039,11 +1039,23 @@ sans la feature ACH, pour voir si la fidélité rejoint alors la justesse.
 
 % ================================================================= déclaration IA
 \section*{Déclaration d'usage de l'IA}
-Nous avons utilisé des outils d'IA générative pour réaliser ce projet. Pour l'état de l'art,
-ils nous ont aidés à découvrir les travaux déjà menés sur le sujet et à les comprendre. Pour le
-développement, nous nous sommes appuyés sur des \emph{coding agents} (Claude Code et Codex).
-Nous avons toutefois lancé toutes les expériences à la main et revu l'ensemble des résultats
-obtenus. Enfin, un LLM nous a assistés dans la rédaction et la mise en page de ce document.
+Des outils d'IA générative ont été utilisés comme assistance à la recherche bibliographique, au
+développement (\emph{coding agents} Claude Code, Codex et Gemini) et à la rédaction/mise en page LaTeX.
+Aucun outil d'IA générative n'intervient dans l'exécution des modèles prédictifs ni des
+stratégies d'explication évaluées ; toutes les expériences ont été lancées manuellement et
+leurs résultats vérifiés par le groupe.
+\begin{itemize}
+  \item \emph{Repris} : l'architecture modulaire du dépôt, les requêtes Cypher (validées par
+  double calcul Python et 77 tests), les scripts de mesure et le gabarit LaTeX.
+  \item \emph{Modifié} : le schéma Neo4j du prototype (passage des arêtes \code{TRANSACTION} à
+  des nœuds \code{:Transaction}), le protocole temporel rétrospectif remplacé par un protocole
+  causal strict (contextes et ports), l'indicateur de non-unicité (passage de $J$ à $\Delta J$)
+  et la tolérance numérique de M2 ($10^{-4}$), ainsi que l'interprétation des résultats
+  (requalification de C2 comme fragile).
+  \item \emph{Rejeté} : les algorithmes globaux Neo4j GDS (fuite temporelle), la projection
+  redondante \code{(:Account)-[:PAID]->(:Account)}, les agrégats de montants multi-devises et
+  une reformulation LLM non vérifiée (laissée en perspective).
+\end{itemize}
 
 % ================================================================= références
 {\footnotesize\NoAutoSpacing
